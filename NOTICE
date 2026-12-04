@@ -1,0 +1,9 @@
+Tianji for Dopame OS
+Copyright (c) msgbyte / Tianji contributors
+
+This product includes software developed by the Tianji project
+(https://github.com/msgbyte/tianji), licensed under the Apache License, Version 2.0.
+See the LICENSE file in this repository for the full license text.
+
+Bundled runtime components:
+- PostgreSQL 16.4.0 (PostgreSQL License, via theseus-rs/postgresql-binaries / Zonky embedded-postgres)

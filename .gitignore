@@ -1,2 +1,8 @@
 node_modules/
 .acde/
+.cache/
+runtime-bundle/
+public/*
+!public/acde-actions-bridge.js
+*.log
+.DS_Store

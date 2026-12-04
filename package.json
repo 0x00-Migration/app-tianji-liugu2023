@@ -1,11 +1,15 @@
 {
-  "name": "my-app",
+  "name": "tianji",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "acdev dev",
     "build": "acdev build",
-    "check": "acdev check"
+    "check": "acdev check --platform linux",
+    "prepare:binaries": "bun scripts/prepare-binaries.mjs",
+    "build:bundle": "bun scripts/build-all.mjs",
+    "postinstall": "bun scripts/build-all.mjs"
   },
   "devDependencies": {
     "@acde/api": "file:./.acde-sdk"

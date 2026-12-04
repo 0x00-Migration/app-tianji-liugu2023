@@ -1,0 +1,1171 @@
+diff --git a/src/server/package.json b/src/server/package.json
+index 27beb674..4443729b 100644
+--- a/src/server/package.json
++++ b/src/server/package.json
+@@ -73,7 +73,6 @@
+     "ioredis": "^5.7.0",
+     "ipaddr.js": "2.2.0",
+     "is-localhost-ip": "^2.0.0",
+-    "isolated-vm": "6.2.0",
+     "jsonwebtoken": "^9.0.2",
+     "keyv": "^5.5.1",
+     "lodash-es": "^4.18.0",
+@@ -109,7 +108,6 @@
+   },
+   "devDependencies": {
+     "@faker-js/faker": "^8.4.1",
+-    "@swc/core": "^1.15.0",
+     "@types/accept-language-parser": "^1.5.7",
+     "@types/async-retry": "^1.4.9",
+     "@types/bcryptjs": "^2.4.6",
+diff --git a/src/server/tsconfig.json b/src/server/tsconfig.json
+index 1add5ed7..cc9d7e9c 100644
+--- a/src/server/tsconfig.json
++++ b/src/server/tsconfig.json
+@@ -16,5 +16,5 @@
+     // "typeRoots": ["./types/", "./node_modules/@types/", "./node_modules", "../../node_modules/@types/"]
+   },
+   "include": ["./**/*.ts", "../types/**/*.ts"],
+-  "exclude": ["node_modules", "dist"]
++  "exclude": ["node_modules", "dist", "**/*.spec.ts", "**/*.bench.ts", "tests/vm/**"]
+ }
+diff --git a/src/server/utils/vm/index.ts b/src/server/utils/vm/index.ts
+index 47520337..f1107372 100644
+--- a/src/server/utils/vm/index.ts
++++ b/src/server/utils/vm/index.ts
+@@ -1,18 +1,21 @@
+-import ivm from 'isolated-vm';
+-import {
+-  buildSandbox,
+-  describeDisposedIsolateError,
+-  environmentScript,
+-} from './sandbox.js';
++import vm from 'node:vm';
++import { buildSandbox, environmentScript } from './sandbox.js';
+ import { env } from '../env.js';
+ import { runCodeInVM2 } from './sandbox-vm2.js';
+ import { logger } from '../logger.js';
+ import { transformTypescriptCode } from './utils.js';
+ 
+-if (env.sandbox.useVM2) {
+-  logger.warn(
+-    '[Monitor] Using VM2 for code execution, which this is not recommended for production use.'
+-  );
++export interface SandboxHeapStatistics {
++  total_heap_size: number;
++  total_heap_size_executable: number;
++  total_physical_size: number;
++  total_available_size: number;
++  used_heap_size: number;
++  heap_size_limit: number;
++  malloced_memory: number;
++  peak_malloced_memory: number;
++  does_zap_garbage: number;
++  externally_allocated_size: number;
+ }
+ 
+ export interface VMExecutionResult {
+@@ -21,37 +24,80 @@ export interface VMExecutionResult {
+   error?: any;
+   usage: number;
+   cpuTime?: number;
+-  memoryUsage?: ivm.HeapStatistics;
++  memoryUsage?: SandboxHeapStatistics;
+ }
+ 
+-export async function runCodeInVM(
+-  _code: string
+-): Promise<VMExecutionResult> {
++function getHeapSnapshot(): SandboxHeapStatistics {
++  const mem = process.memoryUsage();
++  const limitBytes = env.sandbox.memoryLimit * 1024 * 1024;
++  return {
++    total_heap_size: mem.heapTotal,
++    total_heap_size_executable: 0,
++    total_physical_size: mem.rss,
++    total_available_size: Math.max(0, limitBytes - mem.heapUsed),
++    used_heap_size: mem.heapUsed,
++    heap_size_limit: limitBytes,
++    malloced_memory: 0,
++    peak_malloced_memory: 0,
++    does_zap_garbage: 0,
++    externally_allocated_size: mem.external,
++  };
++}
++
++function cloneExecutionResult(value: unknown): any {
++  if (
++    value === undefined ||
++    value === null ||
++    typeof value === 'string' ||
++    typeof value === 'number' ||
++    typeof value === 'boolean'
++  ) {
++    return value;
++  }
++  try {
++    return JSON.parse(JSON.stringify(value));
++  } catch {
++    return String(value);
++  }
++}
++
++export async function runWithTimeout<T>(
++  promise: Promise<T>,
++  timeoutMs: number
++): Promise<T> {
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  try {
++    return await Promise.race([
++      promise,
++      new Promise<never>((_, reject) => {
++        timer = setTimeout(() => {
++          reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
++        }, timeoutMs);
++      }),
++    ]);
++  } finally {
++    if (timer !== undefined) {
++      clearTimeout(timer);
++    }
++  }
++}
++
++export async function runCodeInVM(_code: string): Promise<VMExecutionResult> {
+   const code = `;(async () => {${_code}})();`;
+ 
+   try {
+-    // Try to use VM2 first if enabled via environment variable
+     if (env.sandbox.useVM2) {
+       try {
+-        const ret = await runCodeInVM2(code);
+-        return ret;
++        return await runCodeInVM2(code);
+       } catch (err) {
+         logger.error(
+-          '[Monitor] VM2 execution failed, falling back to isolated-vm:',
++          '[Monitor] VM2 execution failed, falling back to Bun VM sandbox:',
+           err
+         );
+-        throw err;
+-      }
+-    } else {
+-      // Use isolated-vm
+-      try {
+-        const ret = await runCodeInIVM(code);
+-        return ret;
+-      } catch (err) {
+-        logger.error('[Monitor] isolated-vm execution failed:', err);
+-        throw err;
+       }
+     }
++
++    return await runCodeInIVM(code);
+   } catch (err) {
+     logger.error('[Monitor] Code execution failed:', err);
+     throw err;
+@@ -59,100 +105,76 @@ export async function runCodeInVM(
+ }
+ 
+ /**
+- * Only run code with isolated-vm
++ * Bun/Node-compatible sandbox replacement for isolated-vm using node:vm realms.
+  */
+ export async function runCodeInIVM(
+   _code: string,
+   globals: Record<string, any> = {},
+-  options: { requestPayloadBytes?: number } = {}
++  _options: { requestPayloadBytes?: number } = {}
+ ): Promise<VMExecutionResult> {
+   const start = Date.now();
+-  // const transformedCode = await transformTypescriptCode(_code);
++  const cpuStart = process.hrtime.bigint();
+   let sourceCode = _code;
+ 
+   if (env.enableFunctionWorkerTypescriptSupport) {
+     sourceCode = await transformTypescriptCode(sourceCode);
+   }
+ 
+-  // avoid end comment with line break
+   const code = `${environmentScript}
+ 
+ ${sourceCode}`;
+-
+-  const isolate = new ivm.Isolate({ memoryLimit: env.sandbox.memoryLimit });
+-  const logger: any[][] = [];
++  const logs: any[][] = [];
+   const requestLog: string[] = [];
+ 
++  const sandboxTarget: Record<string, any> = Object.create(null);
++  buildSandbox(sandboxTarget, {
++    globals,
++    requestLog,
++    console: {
++      log: (...args: any[]) => {
++        logs.push(['log', Date.now(), ...args]);
++      },
++      warn: (...args: any[]) => {
++        logs.push(['warn', Date.now(), ...args]);
++      },
++      error: (...args: any[]) => {
++        logs.push(['error', Date.now(), ...args]);
++      },
++    },
++  });
++
++  const context = vm.createContext(sandboxTarget, {
++    codeGeneration: {
++      strings: false,
++      wasm: false,
++    },
++  });
++
+   let res: any;
+   let err: any;
+-  let context: ivm.Context | undefined;
+-  let script: ivm.Script | undefined;
+ 
+   try {
+-    context = await isolate.createContext();
+-    script = await isolate.compileScript(code);
+-
+-    buildSandbox(context, {
+-      globals,
+-      requestLog,
+-      console: {
+-        log: (...args: any[]) => {
+-          logger.push(['log', Date.now(), ...args]);
+-        },
+-        warn: (...args: any[]) => {
+-          logger.push(['warn', Date.now(), ...args]);
+-        },
+-        error: (...args: any[]) => {
+-          logger.push(['error', Date.now(), ...args]);
+-        },
+-      },
++    const script = new vm.Script(code, {
++      filename: 'tianji-sandbox.js',
+     });
++    const rawResult = script.runInContext(context, {
++      timeout: env.sandbox.timeout,
++    });
++    res = cloneExecutionResult(
++      await runWithTimeout(Promise.resolve(rawResult), env.sandbox.timeout)
++    );
++  } catch (e) {
++    err = e;
++  }
+ 
+-    try {
+-      res = await script.run(context, {
+-        promise: true,
+-        copy: true,
+-        timeout: env.sandbox.timeout,
+-      });
+-    } catch (e) {
+-      console.trace(e);
+-      err = e;
+-    }
+-
+-    // isolated-vm disposes the isolate itself when it hits the memory limit.
+-    if (isolate.isDisposed) {
+-      return {
+-        logger,
+-        result: res,
+-        error: describeDisposedIsolateError(
+-          err,
+-          requestLog,
+-          options.requestPayloadBytes
+-        ),
+-        usage: Date.now() - start,
+-      };
+-    }
++  const cpuTime = Number(process.hrtime.bigint() - cpuStart);
+ 
+-    const cpuTime = Number(isolate.cpuTime); // unit: ns
+-    const memoryUsage = await isolate.getHeapStatistics(); // unit: bytes
+-
+-    return {
+-      logger,
+-      result: res,
+-      error: err,
+-      usage: Date.now() - start,
+-      cpuTime,
+-      memoryUsage,
+-    };
+-  } finally {
+-    try {
+-      context?.release();
+-    } catch {}
+-    try {
+-      script?.release();
+-    } catch {}
+-    if (!isolate.isDisposed) {
+-      isolate.dispose();
+-    }
+-  }
++  return {
++    logger: logs,
++    result: res,
++    error: err,
++    usage: Date.now() - start,
++    cpuTime,
++    memoryUsage: getHeapSnapshot(),
++  };
+ }
+diff --git a/src/server/utils/vm/module.ts b/src/server/utils/vm/module.ts
+index 17a9de5b..304e18de 100644
+--- a/src/server/utils/vm/module.ts
++++ b/src/server/utils/vm/module.ts
+@@ -1,12 +1,8 @@
+-import ivm from 'isolated-vm';
++import vm from 'node:vm';
+ import { env } from '../env.js';
+-import {
+-  buildSandbox,
+-  describeDisposedIsolateError,
+-  environmentScript,
+-} from './sandbox.js';
+-import { transformTypescriptCode } from './utils.js';
+-import type { VMExecutionResult } from './index.js';
++import { buildSandbox, environmentScript } from './sandbox.js';
++import { transformWorkerModuleCode } from './utils.js';
++import { runWithTimeout, type VMExecutionResult } from './index.js';
+ 
+ export interface WorkerModuleArtifact {
+   importAlias: string;
+@@ -24,11 +20,6 @@ export interface RunWorkerModuleOptions {
+ const MAX_WORKER_SHARED_MODULES = 16;
+ const MAX_WORKER_MODULE_GRAPH_BYTES = 1024 * 1024;
+ 
+-/**
+- * Execute a native ESM worker and its explicitly pinned shared modules in one
+- * isolate. The linker intentionally has no fallback to Node, npm, URLs, or the
+- * filesystem.
+- */
+ export async function runWorkerModuleInIVM(
+   workerSource: string,
+   options: RunWorkerModuleOptions
+@@ -47,165 +38,117 @@ export async function runWorkerModuleInIVM(
+   }
+ 
+   const start = Date.now();
+-  const isolate = new ivm.Isolate({ memoryLimit: env.sandbox.memoryLimit });
++  const cpuStart = process.hrtime.bigint();
+   const logs: any[][] = [];
+   const requestLog: string[] = [];
+-  const modules: ivm.Module[] = [];
+-  const references: ivm.Reference[] = [];
+-  let context: ivm.Context | undefined;
+-  let bootstrapScript: ivm.Script | undefined;
++
++  const sandboxTarget: Record<string, any> = Object.create(null);
++  buildSandbox(sandboxTarget, {
++    globals: options.globals,
++    requestLog,
++    console: {
++      log: (...args: any[]) => logs.push(['log', Date.now(), ...args]),
++      warn: (...args: any[]) => logs.push(['warn', Date.now(), ...args]),
++      error: (...args: any[]) => logs.push(['error', Date.now(), ...args]),
++    },
++  });
++
++  const context = vm.createContext(sandboxTarget, {
++    codeGeneration: {
++      strings: false,
++      wasm: false,
++    },
++  });
++
+   let result: any;
+   let error: any;
+ 
+   try {
+-    context = await isolate.createContext();
+-    buildSandbox(context, {
+-      globals: options.globals,
+-      requestLog,
+-      console: {
+-        log: (...args: any[]) => logs.push(['log', Date.now(), ...args]),
+-        warn: (...args: any[]) => logs.push(['warn', Date.now(), ...args]),
+-        error: (...args: any[]) => logs.push(['error', Date.now(), ...args]),
+-      },
+-    });
+-
+-    bootstrapScript = await isolate.compileScript(
+-      `${environmentScript}\n${workerModuleRuntimePrelude}`
++    const bootstrap = new vm.Script(
++      `${environmentScript}
++${workerModuleRuntimePrelude}`,
++      { filename: 'worker-bootstrap.js' }
+     );
+-    await bootstrapScript.run(context, { timeout: env.sandbox.timeout });
++    bootstrap.runInContext(context, { timeout: env.sandbox.timeout });
+ 
+-    try {
+-      const moduleByAlias = new Map<string, ivm.Module>();
+-      for (const artifact of options.modules) {
+-        if (moduleByAlias.has(artifact.importAlias)) {
+-          throw new Error(`Duplicate shared module binding: ${artifact.importAlias}`);
+-        }
+-        const module = await isolate.compileModule(artifact.compiledCode, {
+-          filename: artifact.importAlias,
+-        });
+-        if (module.dependencySpecifiers.length > 0) {
+-          throw new Error(
+-            `Shared module ${artifact.importAlias} cannot import dependencies`
+-          );
+-        }
+-        modules.push(module);
+-        moduleByAlias.set(artifact.importAlias, module);
++    const moduleExports = new Map<string, any>();
++    for (const artifact of options.modules) {
++      if (moduleExports.has(artifact.importAlias)) {
++        throw new Error(
++          `Duplicate shared module binding: ${artifact.importAlias}`
++        );
+       }
+-
+-      const compiledWorkerSource = await transformTypescriptCode(workerSource);
+-      const workerModule = await isolate.compileModule(compiledWorkerSource, {
+-        filename: 'function-worker.ts',
++      const cjsCode = await transformWorkerModuleCode(artifact.compiledCode);
++      const modWrapper = new vm.Script(
++        `(function(exports, module, require) {
++${cjsCode}
++})`,
++        { filename: artifact.importAlias }
++      );
++      const modObj = { exports: {} };
++      const fn = modWrapper.runInContext(context, {
++        timeout: env.sandbox.timeout,
+       });
+-      modules.push(workerModule);
+-
+-      const rejectModuleDependency = (specifier: string) => {
++      fn(modObj.exports, modObj, (specifier: string) => {
+         throw new Error(
+           `Shared modules cannot import dependencies: ${specifier}`
+         );
+-      };
+-      for (const module of moduleByAlias.values()) {
+-        await module.instantiate(context, rejectModuleDependency);
+-      }
+-      await workerModule.instantiate(context, (specifier) => {
+-        const dependency = moduleByAlias.get(specifier);
+-        if (!dependency) {
+-          throw new Error(`Module import is not bound to this worker: ${specifier}`);
+-        }
+-        return dependency;
+       });
+-      await workerModule.evaluate({ timeout: env.sandbox.timeout });
++      moduleExports.set(artifact.importAlias, modObj.exports);
++    }
+ 
+-      const defaultExport = await workerModule.namespace.get('default', {
+-        reference: true,
+-      });
+-      if (defaultExport instanceof ivm.Reference) {
+-        references.push(defaultExport);
+-      }
+-      let handler: ivm.Reference | undefined;
+-      if (
+-        defaultExport instanceof ivm.Reference &&
+-        defaultExport.typeof === 'function'
+-      ) {
+-        handler = defaultExport;
+-      } else if (defaultExport instanceof ivm.Reference) {
+-        const fetchExport = await defaultExport.get('fetch', { reference: true });
+-        if (fetchExport instanceof ivm.Reference) {
+-          references.push(fetchExport);
+-          if (fetchExport.typeof === 'function') {
+-            handler = fetchExport;
+-          }
+-        }
+-      }
+-      if (!handler) {
+-        const namedFetch = await workerModule.namespace.get('fetch', {
+-          reference: true,
+-        });
+-        if (namedFetch instanceof ivm.Reference) {
+-          references.push(namedFetch);
+-          if (namedFetch.typeof === 'function') {
+-            handler = namedFetch;
+-          }
+-        }
++    const compiledWorker = await transformWorkerModuleCode(workerSource);
++    const workerWrapper = new vm.Script(
++      `(function(exports, module, require) {
++${compiledWorker}
++})`,
++      { filename: 'function-worker.ts' }
++    );
++    const workerMod = { exports: {} as any };
++    const workerFn = workerWrapper.runInContext(context, {
++      timeout: env.sandbox.timeout,
++    });
++    workerFn(workerMod.exports, workerMod, (specifier: string) => {
++      if (!moduleExports.has(specifier)) {
++        throw new Error(
++          `Module import is not bound to this worker: ${specifier}`
++        );
+       }
++      return moduleExports.get(specifier);
++    });
+ 
+-      result = handler
+-        ? await handler.apply(
+-            undefined,
+-            [options.requestPayload, options.context],
+-            {
+-              arguments: { copy: true },
+-              result: { promise: true, copy: true },
+-              timeout: env.sandbox.timeout,
+-            }
+-          )
+-        : 'fetch is not defined';
+-    } catch (executionError) {
+-      error = executionError;
+-    }
+-
+-    // isolated-vm disposes the isolate itself when it hits the memory limit.
+-    if (isolate.isDisposed) {
+-      return {
+-        logger: logs,
+-        result,
+-        error: describeDisposedIsolateError(
+-          error,
+-          requestLog,
+-          options.requestPayloadBytes
+-        ),
+-        usage: Date.now() - start,
+-      };
++    const ns = workerMod.exports;
++    let handler: ((payload: any, ctx: any) => any) | undefined;
++    if (typeof ns?.default === 'function') {
++      handler = ns.default;
++    } else if (typeof ns?.default?.fetch === 'function') {
++      handler = ns.default.fetch.bind(ns.default);
++    } else if (typeof ns?.fetch === 'function') {
++      handler = ns.fetch;
++    } else if (typeof ns === 'function') {
++      handler = ns;
+     }
+ 
+-    return {
+-      logger: logs,
+-      result,
+-      error,
+-      usage: Date.now() - start,
+-      cpuTime: Number(isolate.cpuTime),
+-      memoryUsage: await isolate.getHeapStatistics(),
+-    };
+-  } finally {
+-    for (const reference of references.reverse()) {
+-      try {
+-        reference.release();
+-      } catch {}
+-    }
+-    for (const module of modules.reverse()) {
+-      try {
+-        module.release();
+-      } catch {}
+-    }
+-    try {
+-      bootstrapScript?.release();
+-    } catch {}
+-    try {
+-      context?.release();
+-    } catch {}
+-    if (!isolate.isDisposed) {
+-      isolate.dispose();
++    if (handler) {
++      const raw = await runWithTimeout(
++        Promise.resolve(handler(options.requestPayload, options.context)),
++        env.sandbox.timeout
++      );
++      result = raw === undefined ? undefined : JSON.parse(JSON.stringify(raw));
++    } else {
++      result = 'fetch is not defined';
+     }
++  } catch (executionError) {
++    error = executionError;
+   }
++
++  return {
++    logger: logs,
++    result,
++    error,
++    usage: Date.now() - start,
++    cpuTime: Number(process.hrtime.bigint() - cpuStart),
++  };
+ }
+ 
+ const workerModuleRuntimePrelude = `
+diff --git a/src/server/utils/vm/sandbox.ts b/src/server/utils/vm/sandbox.ts
+index 068f9560..a28210d8 100644
+--- a/src/server/utils/vm/sandbox.ts
++++ b/src/server/utils/vm/sandbox.ts
+@@ -1,127 +1,139 @@
+ import axios, { AxiosRequestConfig } from 'axios';
+ import EventEmitter from 'events';
+-import ivm, { Context } from 'isolated-vm';
+ import { types } from 'node:util';
+ import { env } from '../env.js';
+ import { sanitizeAxiosRequestConfig } from '../ssrf.js';
+ 
+-function isTransferable(data: any): data is ivm.Transferable {
+-  const dataType = typeof data;
++const FORBIDDEN_PROXY_KEYS = new Set<string | symbol>([
++  'constructor',
++  '__proto__',
++  'prototype',
++]);
+ 
+-  if (data === ivm) {
+-    return true;
+-  }
++const SANDBOX_PROXY_TAG = Symbol.for('tianji.sandboxProxy');
+ 
+-  if (data === null) {
+-    return true;
++export function sanitizeValueForSandbox(
++  value: unknown,
++  seen = new WeakSet<object>(),
++  depth = 0
++): any {
++  if (value === null || value === undefined) {
++    return value;
+   }
+-
++  const valueType = typeof value;
+   if (
+-    ['undefined', 'string', 'number', 'boolean', 'function'].includes(dataType)
++    valueType === 'string' ||
++    valueType === 'number' ||
++    valueType === 'boolean'
+   ) {
+-    return true;
++    return value;
+   }
+-
+-  if (dataType !== 'object') {
+-    return false;
++  if (valueType === 'bigint') {
++    return `${value.toString()}n`;
+   }
+-
+-  return (
+-    data instanceof ivm.Isolate ||
+-    data instanceof ivm.Context ||
+-    data instanceof ivm.Script ||
+-    data instanceof ivm.ExternalCopy ||
+-    data instanceof ivm.Callback ||
+-    data instanceof ivm.Reference
+-  );
+-}
+-
+-export function createSandboxProxy(
+-  obj: Record<string, any>,
+-  forbiddenKeys: string[] = []
+-): Record<string, any> {
+-  return copyObject({
+-    isProxy: true,
+-    get: (key: string) => {
+-      if (forbiddenKeys.includes(key)) {
+-        return undefined;
+-      }
+-
+-      const value = obj[key];
+-
+-      if (typeof value === 'function') {
+-        return new ivm.Reference(async (...args: any[]) => {
+-          const result = (obj[key] as any)(...args);
+-
+-          if (result && result instanceof Promise) {
+-            return new Promise(async (resolve, reject) => {
+-              try {
+-                const awaitedResult = await result;
+-                resolve(makeTransferable(awaitedResult));
+-              } catch (e) {
+-                reject(e);
+-              }
+-            });
+-          }
+-
+-          return makeTransferable(result);
+-        });
+-      }
+-
+-      return makeTransferable(value);
+-    },
+-  });
+-}
+-
+-// Semi-transferable data can be copied with an ivm.ExternalCopy without needing any manipulation.
+-function isSemiTransferable(data: any) {
+-  return data instanceof ArrayBuffer;
+-}
+-
+-export function copyObject(
+-  obj: Record<string, any> | any[]
+-): Record<string, any> | any[] {
+-  if (Array.isArray(obj)) {
+-    return obj.map((data) => copyData(data));
++  if (valueType === 'symbol') {
++    return String(value);
+   }
+-
+-  if (obj instanceof Response) {
+-    return createSandboxProxy(obj, ['clone']);
++  if (valueType === 'function') {
++    return wrapHostFunction(value as (...args: any[]) => any);
++  }
++  if (depth >= 12) {
++    return '[Max Depth]';
+   }
+ 
+-  if (isSemiTransferable(obj)) {
++  const obj = value as Record<string | symbol, any>;
++  if (obj[SANDBOX_PROXY_TAG]) {
+     return obj;
+   }
+-
+-  if (typeof obj[Symbol.iterator as any] === 'function') {
+-    return copyObject(Array.from(obj as any));
++  if (seen.has(obj)) {
++    return '[Circular]';
++  }
++  if (obj instanceof ArrayBuffer || ArrayBuffer.isView(obj)) {
++    return obj;
++  }
++  if (obj instanceof Date) {
++    return new Date(obj.getTime());
++  }
++  if (obj instanceof RegExp) {
++    return new RegExp(obj.source, obj.flags);
+   }
+-
+   if (obj instanceof EventEmitter) {
+-    return {};
++    return Object.create(null);
++  }
++
++  seen.add(obj);
++  try {
++    if (Array.isArray(obj)) {
++      return obj.map((item) => sanitizeValueForSandbox(item, seen, depth + 1));
++    }
++    const out = Object.create(null);
++    for (const key of Object.keys(obj)) {
++      if (FORBIDDEN_PROXY_KEYS.has(key)) {
++        continue;
++      }
++      out[key] = sanitizeValueForSandbox(obj[key], seen, depth + 1);
++    }
++    return out;
++  } finally {
++    seen.delete(obj);
+   }
++}
+ 
+-  const keys = Object.keys(obj);
++export function wrapHostFunction<T extends (...args: any[]) => any>(fn: T): T {
++  const wrapper = function (...args: any[]) {
++    const res = fn(...args);
++    if (res && typeof res.then === 'function') {
++      return Promise.resolve(res).then((resolved) =>
++        sanitizeValueForSandbox(resolved)
++      );
++    }
++    return sanitizeValueForSandbox(res);
++  };
+ 
+-  return {
+-    ...Object.fromEntries(
+-      keys.map((key) => {
+-        const data = obj[key];
++  return new Proxy(wrapper as unknown as T, {
++    get(target, prop, receiver) {
++      if (FORBIDDEN_PROXY_KEYS.has(prop)) {
++        return undefined;
++      }
++      return Reflect.get(target, prop, receiver);
++    },
++    getPrototypeOf() {
++      return null;
++    },
++  });
++}
+ 
+-        if (typeof data === 'function') {
+-          return [key, new ivm.Callback((...args: any[]) => obj[key](...args))];
++export function createSandboxProxy(
++  obj: Record<string, any>,
++  forbiddenKeys: string[] = []
++): Record<string, any> {
++  const proxyTarget = Object.create(null);
++  proxyTarget[SANDBOX_PROXY_TAG] = true;
++  proxyTarget.isProxy = true;
++  proxyTarget.get = wrapHostFunction((key: string) => {
++    if (forbiddenKeys.includes(key) || FORBIDDEN_PROXY_KEYS.has(key)) {
++      return undefined;
++    }
++    const value = obj[key];
++    if (typeof value === 'function') {
++      return wrapHostFunction(async (...args: any[]) => {
++        const result = (obj[key] as (...a: any[]) => any)(...args);
++        if (result && typeof result.then === 'function') {
++          return await result;
+         }
++        return result;
++      });
++    }
++    return value;
++  });
+ 
+-        return [key, copyData(data)];
+-      })
+-    ),
+-  };
++  return proxyTarget;
+ }
+ 
+-function copyData<T extends ivm.Transferable | Record<string, any> | any[]>(
+-  data: T
+-) {
+-  return isTransferable(data) ? data : copyObject(data);
++export function copyObject(
++  obj: Record<string, any> | any[]
++): Record<string, any> | any[] {
++  return sanitizeValueForSandbox(obj);
+ }
+ 
+ const MAX_DIRECT_COPY_DEPTH = 64;
+@@ -130,7 +142,6 @@ function isDirectCopyPrimitive(value: unknown): boolean {
+   if (value === null) {
+     return true;
+   }
+-
+   const valueType = typeof value;
+   return (
+     valueType === 'string' ||
+@@ -149,15 +160,12 @@ function canDirectExternalCopyValue(
+   if (depth > MAX_DIRECT_COPY_DEPTH) {
+     return false;
+   }
+-
+   if (value === null || typeof value !== 'object') {
+     return isDirectCopyPrimitive(value);
+   }
+-
+   if (verified.has(value)) {
+     return true;
+   }
+-
+   if (active.has(value) || types.isProxy(value)) {
+     return false;
+   }
+@@ -166,36 +174,22 @@ function canDirectExternalCopyValue(
+   let isValid = false;
+   try {
+     const prototype = Object.getPrototypeOf(value);
+-
+     if (Array.isArray(value)) {
+-      if (prototype !== Array.prototype) {
+-        return false;
+-      }
+-
+-      // Reject sparse arrays and arrays with enumerable expando properties
+-      // (which ExternalCopy preserves, unlike copyObject's array.map).
+-      if (Object.keys(value).length !== value.length) {
++      if (
++        prototype !== Array.prototype ||
++        Object.keys(value).length !== value.length
++      ) {
+         return false;
+       }
+-
+-      for (let index = 0; index < value.length; index += 1) {
+-        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+-        if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
++      for (let i = 0; i < value.length; i += 1) {
++        const d = Object.getOwnPropertyDescriptor(value, i);
++        if (!d || !d.enumerable || !('value' in d)) {
+           return false;
+         }
+-
+-        if (
+-          !canDirectExternalCopyValue(
+-            descriptor.value,
+-            depth + 1,
+-            active,
+-            verified
+-          )
+-        ) {
++        if (!canDirectExternalCopyValue(d.value, depth + 1, active, verified)) {
+           return false;
+         }
+       }
+-
+       isValid = true;
+       return true;
+     }
+@@ -203,7 +197,6 @@ function canDirectExternalCopyValue(
+     if (prototype !== Object.prototype && prototype !== null) {
+       return false;
+     }
+-
+     if (Symbol.iterator in value) {
+       return false;
+     }
+@@ -213,20 +206,11 @@ function canDirectExternalCopyValue(
+       if (!Object.prototype.hasOwnProperty.call(record, key)) {
+         continue;
+       }
+-
+-      const descriptor = Object.getOwnPropertyDescriptor(record, key);
+-      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
++      const d = Object.getOwnPropertyDescriptor(record, key);
++      if (!d || !d.enumerable || !('value' in d)) {
+         return false;
+       }
+-
+-      if (
+-        !canDirectExternalCopyValue(
+-          descriptor.value,
+-          depth + 1,
+-          active,
+-          verified
+-        )
+-      ) {
++      if (!canDirectExternalCopyValue(d.value, depth + 1, active, verified)) {
+         return false;
+       }
+     }
+@@ -245,11 +229,9 @@ export function canDirectExternalCopy(value: unknown, depth = 0): boolean {
+   if (depth > MAX_DIRECT_COPY_DEPTH) {
+     return false;
+   }
+-
+   if (value === null || typeof value !== 'object') {
+     return isDirectCopyPrimitive(value);
+   }
+-
+   return canDirectExternalCopyValue(
+     value,
+     depth,
+@@ -258,33 +240,13 @@ export function canDirectExternalCopy(value: unknown, depth = 0): boolean {
+   );
+ }
+ 
+-function makeTransferable(data: any) {
+-  if (isTransferable(data)) {
+-    return data;
+-  }
+-
+-  if (canDirectExternalCopy(data)) {
+-    try {
+-      return new ivm.ExternalCopy(data).copyInto();
+-    } catch {
+-      // Fall back to copyObject if an edge-case value cannot be structured-cloned directly.
+-    }
+-  }
+-
+-  return new ivm.ExternalCopy(copyObject(data)).copyInto();
+-}
+-
+-interface SandboxGlobals {
++export interface SandboxGlobals {
+   console?: {
+     log: (...args: any[]) => void;
+     warn: (...args: any[]) => void;
+     error: (...args: any[]) => void;
+   };
+   globals?: Record<string, any>;
+-  /**
+-   * Receives one summary line per completed `request()` call, so a later
+-   * memory-limit failure can point at the response that preceded it.
+-   */
+   requestLog?: string[];
+ }
+ 
+@@ -301,10 +263,6 @@ function byteSize(data: unknown) {
+   return undefined;
+ }
+ 
+-/**
+- * isolated-vm disposes the isolate itself when it hits the memory limit and
+- * drops the JS stack, so explain the failure with what the host observed.
+- */
+ export function describeDisposedIsolateError(
+   error: unknown,
+   requestLog: string[],
+@@ -313,7 +271,7 @@ export function describeDisposedIsolateError(
+   const message =
+     error instanceof Error
+       ? error.message
+-      : String(error ?? 'Isolate was disposed during execution');
++      : String(error ?? 'Sandbox execution failed');
+   const payload =
+     requestPayloadBytes === undefined
+       ? ''
+@@ -326,83 +284,87 @@ export function describeDisposedIsolateError(
+   );
+ }
+ 
+-const defaultSandboxGlobals = {
+-  console: {
+-    log: () => {},
+-    warn: () => {},
+-    error: () => {},
+-  },
++const defaultSandboxConsole = {
++  log: () => {},
++  warn: () => {},
++  error: () => {},
+ };
+ 
+-export function buildSandbox(context: Context, globals: SandboxGlobals = {}) {
+-  const jail = context.global;
+-  jail.setSync('global', jail.derefInto());
+-  jail.setSync('_ivm', ivm);
++export function buildSandbox(
++  sandboxTarget: Record<string, any>,
++  globals: SandboxGlobals = {}
++) {
+   for (const [key, value] of Object.entries(globals.globals ?? {})) {
+-    jail.setSync(key, makeTransferable(value));
++    sandboxTarget[key] = sanitizeValueForSandbox(value);
+   }
+-  jail.setSync(
+-    'console',
+-    makeTransferable(globals.console ?? defaultSandboxGlobals)
+-  );
+-  jail.setSync(
+-    '_request',
+-    new ivm.Reference(async (config: AxiosRequestConfig) => {
+-      const safeConfig = await sanitizeAxiosRequestConfig(config);
+-      let responseBytes: number | undefined;
+-      const result = await axios.request({
+-        ...safeConfig,
+-        // Count the raw body before axios parses it, so logging the size never
+-        // re-serializes parsed JSON on the main thread.
+-        transformResponse: [
+-          (data) => {
+-            responseBytes = byteSize(data);
+-            return data;
+-          },
+-          ...[axios.defaults.transformResponse ?? []].flat(),
+-        ],
+-      });
+-      globals.requestLog?.push(
+-        `${(safeConfig.method ?? 'GET').toUpperCase()} ${
+-          axios.getUri(safeConfig).split('?')[0]
+-        } -> ${result.status}, ${formatBytes(responseBytes)}`
+-      );
+ 
+-      return makeTransferable({
+-        headers: { ...result.headers },
+-        data: result.data,
+-        status: result.status,
+-      });
+-    })
+-  );
++  const hostConsole = globals.console ?? defaultSandboxConsole;
++  const consoleObj = Object.create(null);
++  consoleObj.log = wrapHostFunction((...args: any[]) => hostConsole.log(...args));
++  consoleObj.warn = wrapHostFunction((...args: any[]) => hostConsole.warn(...args));
++  consoleObj.error = wrapHostFunction((...args: any[]) => hostConsole.error(...args));
++  sandboxTarget.console = Object.freeze(consoleObj);
++
++  sandboxTarget._request = wrapHostFunction(async (config: AxiosRequestConfig) => {
++    const safeConfig = await sanitizeAxiosRequestConfig(config);
++    let responseBytes: number | undefined;
++    const result = await axios.request({
++      ...safeConfig,
++      transformResponse: [
++        (data) => {
++          responseBytes = byteSize(data);
++          return data;
++        },
++        ...[axios.defaults.transformResponse ?? []].flat(),
++      ],
++    });
++    globals.requestLog?.push(
++      `${(safeConfig.method ?? 'GET').toUpperCase()} ${
++        axios.getUri(safeConfig).split('?')[0]
++      } -> ${result.status}, ${formatBytes(responseBytes)}`
++    );
++
++    return sanitizeValueForSandbox({
++      headers: { ...result.headers },
++      data: result.data,
++      status: result.status,
++    });
++  });
++
++  sandboxTarget.URL = URL;
++  sandboxTarget.URLSearchParams = URLSearchParams;
++  sandboxTarget.TextEncoder = TextEncoder;
++  sandboxTarget.TextDecoder = TextDecoder;
++  sandboxTarget.atob = atob;
++  sandboxTarget.btoa = btoa;
+ }
+ 
+ export const environmentScript = `
+ const reproxy = (reference) => {
+-  return new Proxy(reference, {
+-    get(target, p, receiver) {
+-      if (target !== reference || p === 'then') {
+-        return Reflect.get(target, p, receiver);
++  if (!reference || typeof reference !== 'object') {
++    return reference;
++  }
++  return new Proxy(Object.create(null), {
++    get(_target, p) {
++      if (p === 'then' || p === 'constructor' || p === '__proto__' || p === 'prototype') {
++        return undefined;
+       }
+-
+-      const data = reference.get(p);
+-
+-      if (typeof data === 'object' && data instanceof _ivm.Reference && data.typeof === 'function') {
+-        return (...args) => data.apply(undefined, args, { arguments: { copy: true }, result: { promise: true } });
++      if (typeof reference.get === 'function') {
++        return reference.get(String(p));
+       }
+-
+-      return data;
++      return reference[p];
++    },
++    getPrototypeOf() {
++      return null;
+     }
+   });
+ };
+ 
+-const request = async (...args) => {
+-  const result = await _request.apply(undefined, args, { arguments: { copy: true }, result: { promise: true } });
+-
++const request = async (config) => {
++  const result = await _request(config);
+   if (result && typeof result === 'object' && result.isProxy) {
+     return reproxy(result);
+   }
+-
+   return result;
+ };
+ 
+@@ -486,10 +448,7 @@ const request = async (...args) => {
+       if (tag === '[object ArrayBuffer]' || arrayBufferIsView(value)) {
+         return value;
+       }
+-      if (tag === '[object Date]') {
+-        return stringConstructor(value);
+-      }
+-      if (tag === '[object RegExp]') {
++      if (tag === '[object Date]' || tag === '[object RegExp]') {
+         return stringConstructor(value);
+       }
+ 

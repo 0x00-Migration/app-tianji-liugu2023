@@ -1,27 +1,266 @@
 {
   "$schema": "./acde.config.schema.json",
-  // A window app: a plain web page (index.html), with an optional backend in server.ts. System features come from
-  // acde:* modules (import { fs } from 'acde:fs'), granted by capabilities. For editor types write
-  // /// <reference types="@acde/api/app" /> (the app modules; shell modules are only for desktops and their own apps).
   "type": "app",
-  "id": "my-app",
-  "label": "My App",
-  // icon: a freedesktop icon name (application-x-executable, accessories-calculator …) or an .svg / .png in the project (like "icon.svg"),
-  // copied into the package at build time.
-  "icon": "application-x-executable",
-  "entry": "index.html",
-  // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user
-  // picks for it; name public places in fs.roots, and declaring one is what gives the app access to it:
-  // "fs": { "roots": ["documents"] }
-  // (desktop, documents, downloads, music, pictures, videos).
+  "id": "tianji",
+  "label": "Tianji",
+  "icon": "icon.svg",
+  "entry": "/",
+  "size": [1280, 820],
+  "heapMb": 1024,
   "capabilities": {},
-  // optional: capabilities the app can run without; they are not imported statically but taken with
-  // await import('acde:<name>'), which rejects where the platform lacks them.
   "optional": [],
-  // services: desktop services the app uses (import 'acde:<name>'); not the name of a system module.
   "services": [],
-  // requests: the private requests the app accepts (another app calls open('my-app', { kind: '<name>' }));
-  // schemes: the URL schemes whose links it opens (lower case, without the colon).
   "requests": [],
-  "schemes": []
+  "schemes": [],
+  "actions": [
+    {
+      "name": "register_or_login",
+      "description": "在 Tianji 中注册新用户账号或使用已有账号登录，并自动写入浏览器会话 Cookie；mode 为 auto（默认）时优先尝试注册，若账号已存在则自动登录。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "用户名，例如 demo"
+          },
+          "password": {
+            "type": "string",
+            "description": "登录密码"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["auto", "register", "login"],
+            "description": "操作模式：auto（默认，未注册则注册并登录）、register（仅注册并登录）或 login（仅登录）"
+          },
+          "navigateToDashboard": {
+            "type": "boolean",
+            "description": "登录成功后是否自动跳转到网站统计页 /website，默认 true"
+          }
+        },
+        "required": ["username", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "username": { "type": "string" },
+          "userId": { "type": "string" },
+          "workspaceId": { "type": "string" },
+          "action": { "type": "string" },
+          "loggedIn": { "type": "boolean" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      },
+      "longRunning": true
+    },
+    {
+      "name": "add_website_and_report_visit",
+      "description": "在当前登录用户的 Tianji 工作区中添加网站（同名同域名自动复用），并向 /api/website/send 上报真实页面访问或自定义事件，返回网站 ID、统计页路径与测试页路径。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "网站名称，默认 Dopame Test Website"
+          },
+          "domain": {
+            "type": "string",
+            "description": "网站域名或主机名，默认 acde.local"
+          },
+          "visitUrl": {
+            "type": "string",
+            "description": "上报访问的页面路径，默认 /dopame-test"
+          },
+          "eventName": {
+            "type": "string",
+            "description": "可选自定义事件名；留空时上报标准页面访问（pageview）"
+          },
+          "visitCount": {
+            "type": "integer",
+            "description": "连续上报访问次数（1-10），默认 1"
+          },
+          "navigateToWebsite": {
+            "type": "boolean",
+            "description": "完成后是否跳转到该网站的统计面板，默认 false"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": { "type": "string" },
+          "websiteId": { "type": "string" },
+          "name": { "type": "string" },
+          "domain": { "type": "string" },
+          "created": { "type": "boolean" },
+          "reportedVisits": { "type": "integer" },
+          "dashboardUrl": { "type": "string" },
+          "testPageUrl": { "type": "string" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "create_http_monitor",
+      "description": "在当前登录用户的 Tianji 工作区中新建一个 HTTP 监控并立即触发首次探测；若不传 url，自动指向应用内置的本地 HTTP 测试接口。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "监控名称，默认 Built-in Test Endpoint"
+          },
+          "url": {
+            "type": "string",
+            "description": "目标 HTTP/HTTPS URL；留空时自动监控内置测试接口"
+          },
+          "method": {
+            "type": "string",
+            "enum": ["GET", "POST", "HEAD"],
+            "description": "HTTP 请求方法，默认 GET"
+          },
+          "interval": {
+            "type": "integer",
+            "description": "探测周期（秒，5-3600），默认 20"
+          },
+          "navigateToMonitor": {
+            "type": "boolean",
+            "description": "创建完成后是否跳转到监控详情页，默认 false"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": { "type": "string" },
+          "monitorId": { "type": "string" },
+          "name": { "type": "string" },
+          "url": { "type": "string" },
+          "interval": { "type": "integer" },
+          "recentPoints": { "type": "integer" },
+          "latestValue": { "type": "number" },
+          "monitorUrl": { "type": "string" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "create_status_page",
+      "description": "在当前登录用户的 Tianji 工作区中创建公开状态页（Status Page）并关联监控项；若未传 monitorIds，自动关联当前工作区所有监控项，返回 /status/<slug> 页面地址。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "状态页标题，默认 System Status"
+          },
+          "slug": {
+            "type": "string",
+            "description": "URL 标识（小写字母、数字和短横线），留空自动生成"
+          },
+          "description": {
+            "type": "string",
+            "description": "状态页简介"
+          },
+          "monitorIds": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "要展示的监控 ID 列表；留空时自动关联当前工作区全部监控"
+          },
+          "openStatusPage": {
+            "type": "boolean",
+            "description": "创建后是否在窗口内直接打开状态页，默认 true"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": { "type": "string" },
+          "pageId": { "type": "string" },
+          "slug": { "type": "string" },
+          "title": { "type": "string" },
+          "monitorCount": { "type": "integer" },
+          "statusPageUrl": { "type": "string" },
+          "manageUrl": { "type": "string" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "run_custom_script_monitor_test",
+      "description": "在 Bun 兼容的 node:vm 沙箱（替代 isolated-vm）中执行自定义监控脚本，支持受控 request() HTTP 请求和 console 日志采集，返回执行结果与耗时。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "要执行的自定义监控脚本代码；留空时默认探测内置 HTTP 测试接口并返回 1 或 -1"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": { "type": "string" },
+          "sandboxEngine": { "type": "string" },
+          "result": { "type": "number" },
+          "usage": { "type": "number" },
+          "logger": { "type": "array" }
+        }
+      },
+      "annotations": {
+        "readOnly": true,
+        "destructive": false,
+        "toolRisk": "readOnly"
+      }
+    },
+    {
+      "name": "control_test_endpoint",
+      "description": "查看或调整内置本地 HTTP 测试接口的状态（如切换返回 HTTP 200 / 500 / 503、设置响应延迟毫秒数或清零命中计数），用于演练监控正常、故障和恢复。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "statusCode": {
+            "type": "integer",
+            "description": "要模拟的 HTTP 状态码（100-599），例如 200 或 500"
+          },
+          "delayMs": {
+            "type": "integer",
+            "description": "人工响应延迟（毫秒，0-15000）"
+          },
+          "resetHits": {
+            "type": "boolean",
+            "description": "是否清零命中计数"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "webhookUrl": { "type": "string" },
+          "statusCode": { "type": "integer" },
+          "delayMs": { "type": "integer" },
+          "hits": { "type": "integer" },
+          "webhookCount": { "type": "integer" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    }
+  ],
+  "backend": {
+    "entry": "server.ts",
+    "port": 3000,
+    "files": ["runtime-bundle/_tianji_bundle"]
+  }
 }
