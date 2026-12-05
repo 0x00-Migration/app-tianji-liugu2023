@@ -93,7 +93,8 @@ async function downloadFile(urlOrList, dest) {
   throw lastErr || new Error(`Failed to download ${path.basename(dest)}`);
 }
 
-// Core glibc / compiler runtime libraries that must come from the host OS
+// Core glibc / shell / compiler runtime libraries that must come from the host OS
+// (Bundling older libreadline/libtinfo would break /bin/sh spawned by initdb on newer distros)
 const SYSTEM_LIB_PREFIXES = [
   "linux-vdso.so",
   "ld-linux",
@@ -108,6 +109,9 @@ const SYSTEM_LIB_PREFIXES = [
   "libnss_",
   "libnsl.so",
   "libutil.so",
+  "libreadline.so",
+  "libtinfo.so",
+  "libncurses",
 ];
 
 function isSystemCoreLib(soname) {
@@ -152,7 +156,6 @@ function bundleLinuxSharedLibs(stageDir) {
     path.join(stageDir, "bin", "initdb"),
     path.join(stageDir, "bin", "postgres"),
     path.join(stageDir, "bin", "pg_ctl"),
-    path.join(stageDir, "bin", "psql"),
     path.join(libDir, "libpq.so.5"),
   ].filter((p) => fs.existsSync(p));
 
