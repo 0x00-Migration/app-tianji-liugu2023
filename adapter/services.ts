@@ -406,6 +406,7 @@ export async function runPrismaMigrations(
   ];
   const prismaCli = prismaCandidates.find((p) => fs.existsSync(p)) || prismaCandidates[0]!;
   const schemaEngine = findPrismaEngine(tianjiDir, "schema-engine-debian-openssl-3.0.x");
+  const queryEngine = findPrismaEngine(tianjiDir, "libquery_engine-debian-openssl-3.0.x.so.node");
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -414,7 +415,9 @@ export async function runPrismaMigrations(
     NODE_ENV: "production",
     CHECKPOINT_DISABLE: "1",
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
+    PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING: "1",
     ...(schemaEngine ? { PRISMA_SCHEMA_ENGINE_BINARY: schemaEngine } : {}),
+    ...(queryEngine ? { PRISMA_QUERY_ENGINE_LIBRARY: queryEngine } : {}),
   };
 
   const { stdout } = await runCommand(
