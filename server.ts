@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -41,7 +42,32 @@ import type { ServiceName, StackState } from "./adapter/types";
 import { renderWebsiteTestPageHtml } from "./adapter/website-test-page";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_ROOT = path.resolve(process.env.ACDE_APP_DATA || process.cwd());
+const APP_ID = process.env.ACDE_APP_ID || "tianji";
+const DOPAME_STORAGE_DIR = path.join(
+  os.homedir(),
+  ".local",
+  "share",
+  "acde",
+  "storage",
+  `app-${APP_ID}`,
+);
+// On Dopame OS 1.2.3, /home/ac is a tmpfs RAMdisk; real persistent disk storage is bind-mounted
+// at ~/.local/share/acde/storage/app-<id> and cache at $XDG_CACHE_HOME (~/.cache/acde/apps/<id>).
+// Writing runtime/data to tmpfs would waste ~450MB of cgroup RAM and lose data on restart!
+const DATA_ROOT = (() => {
+  const envData = process.env.ACDE_APP_DATA;
+  if (fs.existsSync(DOPAME_STORAGE_DIR) && (!envData || envData.startsWith(os.homedir()))) {
+    return DOPAME_STORAGE_DIR;
+  }
+  return path.resolve(envData || process.cwd());
+})();
+const RUNTIME_CACHE_ROOT = (() => {
+  const xdgCache = process.env.XDG_CACHE_HOME;
+  if (xdgCache && (!process.env.ACDE_APP_DATA || process.env.ACDE_APP_DATA.startsWith(os.homedir()))) {
+    return path.resolve(xdgCache);
+  }
+  return DATA_ROOT;
+})();
 const BUNDLE_DIR = path.resolve(
   [
     path.resolve(__dirname, "runtime-bundle/_tianji_bundle"),
@@ -98,7 +124,7 @@ async function bootStack(): Promise<void> {
 
     const secrets = loadOrCreateSecrets(DATA_ROOT);
     const ipcSockDir = resolveIpcSocketDir(DATA_ROOT);
-    const runtime = await ensureRuntimeExtracted(BUNDLE_DIR, DATA_ROOT, state);
+    const runtime = await ensureRuntimeExtracted(BUNDLE_DIR, RUNTIME_CACHE_ROOT, state);
     state.runtimeTianjiDir = runtime.tianjiDir;
 
     state.phase = "allocating internal ports";
