@@ -5,6 +5,31 @@ export const DESKTOP_BAR_JS = `(() => {
   if (window.__TIANJI_ACDE_BAR_MOUNTED__) return;
   window.__TIANJI_ACDE_BAR_MOUNTED__ = true;
 
+  // Dopame OS WebView compatibility: guard Radix UI DropdownMenu/Popover against immediate
+  // spurious focusout/pointerdown dismiss right after clicking an [aria-haspopup] trigger.
+  let lastPopupTriggerAt = 0;
+  let lastPopupTriggerEl = null;
+  document.addEventListener("pointerdown", (e) => {
+    const t = e.target;
+    if (t && typeof t.closest === "function") {
+      const trigger = t.closest("[aria-haspopup], [data-radix-collection-item]");
+      if (trigger && trigger.hasAttribute("aria-haspopup")) {
+        lastPopupTriggerAt = Date.now();
+        lastPopupTriggerEl = trigger;
+      }
+    }
+  }, true);
+  document.addEventListener("focusout", (e) => {
+    if (Date.now() - lastPopupTriggerAt < 300) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener("blur", (e) => {
+    if (Date.now() - lastPopupTriggerAt < 300 && lastPopupTriggerEl) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
   const softGo = (path) => {
     if (typeof window.__TIANJI_SOFT_NAVIGATE__ === "function") {
       window.__TIANJI_SOFT_NAVIGATE__(path);
@@ -113,22 +138,147 @@ export const DESKTOP_BAR_JS = `(() => {
   trackModal.id = "tj-track-modal";
   trackModal.setAttribute("role", "dialog");
   trackModal.setAttribute("aria-label", "Website Tracking Test Sandbox");
-  trackModal.style.cssText = "display:none;position:fixed;inset:24px;z-index:2147483002;background:#0f172a;border:1px solid #334155;border-radius:14px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,0.65);flex-direction:column;";
+  trackModal.style.cssText = "display:none;position:fixed;inset:32px;z-index:2147483002;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:14px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,0.65);flex-direction:column;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;";
   trackModal.innerHTML = \`
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#1e293b;border-bottom:1px solid #334155;color:#f8fafc;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;">
-      <span>Website Tracking Test Sandbox</span>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#1e293b;border-bottom:1px solid #334155;color:#f8fafc;font-size:14px;font-weight:600;">
+      <span>Website Tracking Test Sandbox (In-Page)</span>
       <button type="button" id="tj-close-track-modal" class="tj-btn" aria-label="Close Website Tracking Test">Close</button>
     </div>
-    <iframe id="tj-track-iframe" title="Website Tracking Test Sandbox" style="flex:1;width:100%;border:0;background:#0f172a;"></iframe>
+    <div style="padding:18px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:14px;color:#e2e8f0;">
+      <p style="margin:0;font-size:13px;color:#94a3b8;">Select a website from your Tianji workspace to load <code>/tracker.js</code> and send real pageviews &amp; custom events to <code>/api/website/send</code>.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#cbd5e1;">
+          Target Website
+          <select id="tj-wt-site" aria-label="Select website" style="background:#020617;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:8px 10px;font-size:13px;"></select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#cbd5e1;">
+          Simulated Page URL
+          <input id="tj-wt-url" value="/dopame-demo" aria-label="Simulated page URL" style="background:#020617;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:8px 10px;font-size:13px;" />
+        </label>
+      </div>
+      <div class="tj-row">
+        <button type="button" id="tj-wt-refresh" class="tj-btn">Refresh Websites</button>
+        <button type="button" id="tj-wt-load-tracker" class="tj-btn primary">Load /tracker.js &amp; Auto-Report</button>
+        <button type="button" id="tj-wt-pv" class="tj-btn ok">Report Pageview</button>
+        <button type="button" id="tj-wt-ev" class="tj-btn">Report Custom Event (demo_click)</button>
+        <button type="button" id="tj-wt-journey" class="tj-btn primary">Simulate 3-Page Journey</button>
+        <button type="button" id="tj-wt-open-analytics" class="tj-btn">Open Analytics</button>
+      </div>
+      <div id="tj-wt-log" role="log" aria-live="polite" style="flex:1;min-height:180px;background:#020617;border:1px solid #1e293b;border-radius:8px;padding:12px;font-family:ui-monospace,monospace;font-size:12px;line-height:1.5;color:#cbd5e1;white-space:pre-wrap;overflow:auto;">Ready. Click "Refresh Websites" or select a website above.</div>
+    </div>
   \`;
   document.body.appendChild(trackModal);
+
+  const wtLog = (msg) => {
+    const el = document.getElementById("tj-wt-log");
+    if (!el) return;
+    el.textContent += (el.textContent ? "\\n" : "") + "[" + new Date().toLocaleTimeString() + "] " + msg;
+    el.scrollTop = el.scrollHeight;
+  };
+
+  async function wtLoadWebsites() {
+    const sel = document.getElementById("tj-wt-site");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading websites...</option>';
+    try {
+      const r = await fetch("/__acde/websites", { credentials: "same-origin", cache: "no-store" });
+      const d = await r.json();
+      if (!r.ok) {
+        sel.innerHTML = '<option value="">Please log in to Tianji first</option>';
+        wtLog("Failed to load websites: " + (d && d.error ? d.error : r.status));
+        return;
+      }
+      const list = Array.isArray(d.websites) ? d.websites : [];
+      if (list.length === 0) {
+        sel.innerHTML = '<option value="">No websites yet - create one in Websites first</option>';
+        wtLog("No websites found in current workspace.");
+        return;
+      }
+      sel.innerHTML = list
+        .map((w) => '<option value="' + w.id + '">' + String(w.name || w.id).replace(/</g, "&lt;") + " (" + String(w.domain || "").replace(/</g, "&lt;") + ")</option>")
+        .join("");
+      wtLog("Loaded " + list.length + " website(s).");
+    } catch (e) {
+      sel.innerHTML = '<option value="">Error loading websites</option>';
+      wtLog("Error: " + (e && e.message ? e.message : String(e)));
+    }
+  }
+
+  async function wtSend(urlPath, eventName) {
+    const sel = document.getElementById("tj-wt-site");
+    const websiteId = sel ? sel.value : "";
+    if (!websiteId) {
+      wtLog("Please select a website first.");
+      return;
+    }
+    const payload = {
+      website: websiteId,
+      hostname: window.location.hostname || "acde.local",
+      screen: window.screen.width + "x" + window.screen.height,
+      language: navigator.language || "en-US",
+      title: "Tianji Dopame Test Page",
+      url: urlPath || "/dopame-demo",
+      referrer: "",
+      ...(eventName ? { name: eventName, data: { source: "dopame-track-sandbox" } } : {}),
+    };
+    const r = await fetch("/api/website/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "event", payload }),
+    });
+    const txt = await r.text();
+    wtLog((eventName ? "Event " + eventName : "Pageview " + payload.url) + " -> HTTP " + r.status + " " + txt.slice(0, 80));
+  }
+
   document.getElementById("tj-open-track-test")?.addEventListener("click", () => {
-    const iframe = document.getElementById("tj-track-iframe");
-    if (iframe) iframe.setAttribute("src", "/__acde/website-test?t=" + Date.now());
     trackModal.style.display = "flex";
+    void wtLoadWebsites();
   });
   document.getElementById("tj-close-track-modal")?.addEventListener("click", () => {
     trackModal.style.display = "none";
+  });
+  document.getElementById("tj-wt-refresh")?.addEventListener("click", () => {
+    void wtLoadWebsites();
+  });
+  document.getElementById("tj-wt-load-tracker")?.addEventListener("click", () => {
+    const sel = document.getElementById("tj-wt-site");
+    const websiteId = sel ? sel.value : "";
+    if (!websiteId) {
+      wtLog("Please select a website first.");
+      return;
+    }
+    const old = document.getElementById("tj-live-tracker-script");
+    if (old) old.remove();
+    const s = document.createElement("script");
+    s.id = "tj-live-tracker-script";
+    s.async = true;
+    s.defer = true;
+    s.src = "/tracker.js?t=" + Date.now();
+    s.setAttribute("data-website-id", websiteId);
+    s.onload = () => wtLog("/tracker.js loaded & auto-reported pageview for " + websiteId);
+    s.onerror = () => wtLog("Failed to load /tracker.js");
+    document.head.appendChild(s);
+  });
+  document.getElementById("tj-wt-pv")?.addEventListener("click", () => {
+    const urlInput = document.getElementById("tj-wt-url");
+    void wtSend(urlInput ? urlInput.value : "/dopame-demo");
+  });
+  document.getElementById("tj-wt-ev")?.addEventListener("click", () => {
+    const urlInput = document.getElementById("tj-wt-url");
+    void wtSend(urlInput ? urlInput.value : "/dopame-demo", "demo_click");
+  });
+  document.getElementById("tj-wt-journey")?.addEventListener("click", async () => {
+    for (const p of ["/dopame-home", "/dopame-features", "/dopame-pricing"]) {
+      await wtSend(p);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    wtLog("3-page journey finished! Wait ~3s then click Open Analytics.");
+  });
+  document.getElementById("tj-wt-open-analytics")?.addEventListener("click", () => {
+    const sel = document.getElementById("tj-wt-site");
+    const websiteId = sel ? sel.value : "";
+    trackModal.style.display = "none";
+    softGo(websiteId ? "/website/" + websiteId : "/website");
   });
 
   const drawer = document.createElement("aside");
@@ -183,6 +333,8 @@ return res.status === 200 ? 1 : -1;</textarea>
         <button type="button" class="tj-btn" id="tj-diag-btn" aria-label="Refresh service diagnostics">Check Diagnostics</button>
         <a class="tj-btn primary" href="/__acde/export-report?format=json" download="tianji-report.json" aria-label="Export JSON report">Export JSON</a>
         <a class="tj-btn" href="/__acde/export-report?format=markdown" download="tianji-report.md" aria-label="Export Markdown report">Export MD</a>
+        <button type="button" class="tj-btn" id="tj-go-settings" aria-label="Open Account Settings">Settings</button>
+        <button type="button" class="tj-btn danger" id="tj-logout-btn" aria-label="Sign out of Tianji">Logout</button>
       </div>
       <div class="tj-out" id="tj-diag-out" style="display:none;"></div>
     </section>
@@ -294,6 +446,31 @@ return res.status === 200 ? 1 : -1;</textarea>
   document.getElementById("tj-wh-clear").addEventListener("click", async () => {
     await fetch("/__acde/webhooks", { method: "DELETE" });
     refreshWebhooks();
+  });
+
+  document.getElementById("tj-go-settings").addEventListener("click", () => {
+    drawer.classList.remove("open");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    softGo("/settings/profile");
+  });
+
+  document.getElementById("tj-logout-btn").addEventListener("click", async () => {
+    try {
+      const csrfRes = await fetch("/api/auth/csrf", { credentials: "same-origin" });
+      const csrfData = await csrfRes.json().catch(() => ({}));
+      const form = new URLSearchParams();
+      if (csrfData && csrfData.csrfToken) form.set("csrfToken", csrfData.csrfToken);
+      form.set("callbackUrl", "/login");
+      await fetch("/api/auth/signout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+      });
+    } catch {}
+    drawer.classList.remove("open");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    softGo("/login");
   });
 
   document.getElementById("tj-diag-btn").addEventListener("click", async () => {

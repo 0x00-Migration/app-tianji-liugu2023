@@ -146,7 +146,10 @@ export function renderLoadingHtml(): string {
 
           const rootFix = document.createElement('style');
           rootFix.id = 'tj-root-fix';
-          rootFix.textContent = 'html, body, #root { width: 100%; height: 100%; margin: 0; padding: 0; }';
+          rootFix.textContent = [
+            'html, body, #root { width: 100%; height: 100%; margin: 0; padding: 0; }',
+            'main[aria-label="Tianji Login"] > div, main[aria-label="Tianji Register"] > div { transform: none !important; }',
+          ].join('\\n');
           document.head.appendChild(rootFix);
 
           const scriptSpecs = [];
