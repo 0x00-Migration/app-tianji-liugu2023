@@ -214,6 +214,9 @@ function sendJsAsset(res: http.ServerResponse, code: string): void {
 const server = http.createServer((req, res) => {
   const url = req.url || "/";
   const pathname = url.split("?")[0] || "/";
+  if (pathname !== "/__acde/status") {
+    debugLog.write("req", `${req.method} ${url} ready=${state.ready}`);
+  }
 
   if (pathname === "/__acde/desktop-bar.js") {
     sendJsAsset(res, DESKTOP_BAR_JS);
@@ -341,7 +344,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  proxyHttpRequest(req, res, state, PUBLIC_HOST);
+  void proxyHttpRequest(req, res, state, PUBLIC_HOST);
 });
 
 server.on("upgrade", (req, socket, head) => {

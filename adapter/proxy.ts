@@ -143,12 +143,12 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 
-export function proxyHttpRequest(
+export async function proxyHttpRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   state: StackState,
   publicHost: string,
-): void {
+): Promise<void> {
   const rawUrl = req.url || "/";
   const method = (req.method || "GET").toUpperCase();
   const targetPort = state.appTargetPort;
@@ -158,116 +158,101 @@ export function proxyHttpRequest(
     return;
   }
 
-  const headers: http.OutgoingHttpHeaders = {};
-  for (const [k, v] of Object.entries(req.headers)) {
-    const lk = k.toLowerCase();
-    if (v === undefined || lk.startsWith(":") || HOP_BY_HOP_HEADERS.has(lk)) continue;
-    headers[lk] = v;
-  }
-  headers.host = publicHost;
-  headers["x-forwarded-host"] = publicHost;
-  headers["x-forwarded-proto"] = "http";
-  headers["x-real-ip"] = req.socket.remoteAddress || "127.0.0.1";
+  try {
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lk = k.toLowerCase();
+      if (v === undefined || lk.startsWith(":") || HOP_BY_HOP_HEADERS.has(lk)) continue;
+      if (Array.isArray(v)) {
+        for (const item of v) headers.append(lk, item);
+      } else {
+        headers.set(lk, v);
+      }
+    }
+    headers.set("host", publicHost);
+    headers.set("x-forwarded-host", publicHost);
+    headers.set("x-forwarded-proto", "http");
+    headers.set("x-real-ip", req.socket.remoteAddress || "127.0.0.1");
+    headers.set("accept-encoding", "identity");
 
-  const wantsHtml =
-    method === "GET" &&
-    typeof req.headers.accept === "string" &&
-    req.headers.accept.includes("text/html");
-  if (wantsHtml) {
-    headers["accept-encoding"] = "identity";
-    pushLog(state, "proxy", `-> ${method} ${rawUrl} (HTML)`);
-  }
+    let body: Buffer | undefined;
+    if (method !== "GET" && method !== "HEAD") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      }
+      if (chunks.length > 0) body = Buffer.concat(chunks);
+    }
 
-  const proxyReq = http.request(
-    {
-      hostname: "127.0.0.1",
-      port: targetPort,
-      path: rawUrl,
+    const upstream = await fetch(`http://127.0.0.1:${targetPort}${rawUrl}`, {
       method,
       headers,
-      timeout: 30_000,
-    },
-    (proxyRes) => {
-      const respHeaders: http.IncomingHttpHeaders = {};
-      for (const [k, v] of Object.entries(proxyRes.headers)) {
-        const lk = k.toLowerCase();
-        if (v === undefined || HOP_BY_HOP_HEADERS.has(lk)) continue;
-        respHeaders[lk] = v;
-      }
-      if (typeof respHeaders.location === "string") {
-        respHeaders.location = respHeaders.location.replace(
-          new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),
-          `http://${publicHost}`,
-        );
-      }
+      body,
+      redirect: "manual",
+    });
 
-      const contentType = String(respHeaders["content-type"] || "");
-      const contentEncoding = String(respHeaders["content-encoding"] || "");
-      const isHtmlPage =
-        method === "GET" &&
-        contentType.includes("text/html") &&
-        !contentEncoding &&
-        (proxyRes.statusCode === 200 || proxyRes.statusCode === 404);
-
-      if (isHtmlPage) {
-        const chunks: Buffer[] = [];
-        proxyRes.on("data", (c: Buffer) => chunks.push(c));
-        proxyRes.on("error", (err) => {
-          pushLog(state, "proxy", `HTML response error for ${rawUrl}: ${err.message}`);
-          if (!res.headersSent) {
-            res.writeHead(502, { "Content-Type": "text/plain" });
-          }
-          res.end("Bad Gateway");
-        });
-        proxyRes.on("end", () => {
-          let html = Buffer.concat(chunks).toString("utf8");
-          const actionsTag = '<script type="module" src="/acde-actions-bridge.js"></script>';
-          const barTag = '<script src="/__acde/desktop-bar.js" defer></script>';
-          if (html.includes("</head>")) {
-            html = html.replace("</head>", `${actionsTag}</head>`);
-          } else {
-            html = actionsTag + html;
-          }
-          html = html.includes("</body>")
-            ? html.replace("</body>", `${barTag}</body>`)
-            : html + barTag;
-          const outBuf = Buffer.from(html, "utf8");
-          delete respHeaders["content-length"];
-          delete respHeaders["etag"];
-          respHeaders["content-length"] = String(outBuf.length);
-          pushLog(state, "proxy", `<- ${proxyRes.statusCode || 200} ${rawUrl} (${outBuf.length} bytes HTML)`);
-          res.writeHead(proxyRes.statusCode || 200, respHeaders);
-          res.end(outBuf);
-        });
+    const respHeaders: Record<string, string | string[]> = {};
+    upstream.headers.forEach((value, key) => {
+      const lk = key.toLowerCase();
+      if (
+        HOP_BY_HOP_HEADERS.has(lk) ||
+        lk === "set-cookie" ||
+        lk === "content-length" ||
+        lk === "content-encoding"
+      ) {
         return;
       }
+      respHeaders[lk] = value;
+    });
+    const setCookies =
+      typeof upstream.headers.getSetCookie === "function"
+        ? upstream.headers.getSetCookie()
+        : [];
+    if (setCookies.length > 0) {
+      respHeaders["set-cookie"] = setCookies;
+    }
+    if (typeof respHeaders.location === "string") {
+      respHeaders.location = respHeaders.location.replace(
+        new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),
+        `http://${publicHost}`,
+      );
+    }
 
-      if ((proxyRes.statusCode || 502) >= 500) {
-        pushLog(state, "proxy", `Upstream ${proxyRes.statusCode} for ${method} ${rawUrl}`);
-      }
-      res.writeHead(proxyRes.statusCode || 502, respHeaders);
-      proxyRes.pipe(res);
-    },
-  );
+    const contentType = String(respHeaders["content-type"] || "");
+    const rawBuf = Buffer.from(await upstream.arrayBuffer());
+    let outBuf = rawBuf;
 
-  proxyReq.on("timeout", () => {
-    pushLog(state, "proxy", `HTTP proxy timeout for ${method} ${rawUrl}`);
-    proxyReq.destroy(new Error("Upstream request timed out"));
-  });
+    if (
+      method === "GET" &&
+      contentType.includes("text/html") &&
+      (upstream.status === 200 || upstream.status === 404)
+    ) {
+      let html = rawBuf.toString("utf8");
+      const actionsTag = '<script type="module" src="/acde-actions-bridge.js"></script>';
+      const barTag = '<script src="/__acde/desktop-bar.js" defer></script>';
+      html = html.includes("</head>")
+        ? html.replace("</head>", `${actionsTag}</head>`)
+        : actionsTag + html;
+      html = html.includes("</body>")
+        ? html.replace("</body>", `${barTag}</body>`)
+        : html + barTag;
+      outBuf = Buffer.from(html, "utf8");
+      delete respHeaders["etag"];
+    }
 
-  proxyReq.on("error", (err) => {
-    pushLog(state, "proxy", `HTTP proxy error for ${rawUrl}: ${err.message}`);
+    respHeaders["content-length"] = String(outBuf.length);
+    if (upstream.status >= 500 || contentType.includes("text/html")) {
+      pushLog(state, "proxy", `${method} ${rawUrl} -> ${upstream.status} (${outBuf.length}B ${contentType.split(";")[0]})`);
+    }
+    res.writeHead(upstream.status, respHeaders);
+    res.end(outBuf);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    pushLog(state, "proxy", `HTTP proxy error for ${method} ${rawUrl}: ${msg}`);
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "text/plain" });
     }
     res.end("Bad Gateway");
-  });
-
-  if (method === "GET" || method === "HEAD") {
-    proxyReq.end();
-  } else {
-    req.on("aborted", () => proxyReq.destroy());
-    req.pipe(proxyReq);
   }
 }
 
