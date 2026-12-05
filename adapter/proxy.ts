@@ -214,6 +214,9 @@ export function proxyHttpRequest(
         return;
       }
 
+      if ((proxyRes.statusCode || 502) >= 500) {
+        pushLog(state, "proxy", `Upstream ${proxyRes.statusCode} for ${req.method} ${rawUrl}`);
+      }
       res.writeHead(proxyRes.statusCode || 502, respHeaders);
       proxyRes.pipe(res);
     },

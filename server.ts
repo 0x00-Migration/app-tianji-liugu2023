@@ -41,6 +41,22 @@ import {
 import type { ServiceName, StackState } from "./adapter/types";
 import { renderWebsiteTestPageHtml } from "./adapter/website-test-page";
 
+// Dopame OS bwrap sets HTTP_PROXY/NODE_USE_ENV_PROXY=1 for outbound internet access.
+// The local ACDE gateway (server.ts) only proxies to 127.0.0.1 (with Host: acde.local),
+// so clear proxy vars in the gateway process to prevent Bun/Node from routing loopback
+// requests to 127.0.0.1:3128 and getting 502 Bad Gateway.
+for (const key of [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NODE_USE_ENV_PROXY",
+]) {
+  delete process.env[key];
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ID = process.env.ACDE_APP_ID || "tianji";
 const DOPAME_STORAGE_DIR = path.join(
