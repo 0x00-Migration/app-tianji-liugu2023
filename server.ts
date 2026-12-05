@@ -17,6 +17,7 @@ import {
   handleTestEndpointProxy,
   handleWebhooksProxy,
 } from "./adapter/api-handlers";
+import { DebugLogger } from "./adapter/debug-logger";
 import { DESKTOP_BAR_JS } from "./adapter/desktop-bar";
 import {
   allocateFreePorts,
@@ -24,6 +25,7 @@ import {
   pushLog,
   resolveIpcSocketDir,
   sendJson,
+  setLogSink,
 } from "./adapter/process-utils";
 import { proxyHttpRequest, proxyUpgrade, renderLoadingHtml } from "./adapter/proxy";
 import {
@@ -72,6 +74,17 @@ const state: StackState = {
 };
 
 const children = new Map<ServiceName, ChildProcess>();
+const debugLog = new DebugLogger(DATA_ROOT);
+setLogSink((tag, line) => debugLog.write(tag, line));
+debugLog.startMemoryMonitor(children, () => state.phase);
+
+process.on("uncaughtException", (err) => {
+  debugLog.write("fatal", `uncaughtException: ${err.stack || err.message}`);
+});
+process.on("unhandledRejection", (reason) => {
+  debugLog.write("fatal", `unhandledRejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`);
+});
+
 let shuttingDown = false;
 const supervisor = {
   children,
@@ -138,11 +151,12 @@ async function bootStack(): Promise<void> {
   }
 }
 
-async function shutdownAll(): Promise<void> {
+async function shutdownAll(reason = "signal"): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   pushLog(state, "boot", "Shutting down Tianji and bundled PostgreSQL...");
   await stopAllChildren(children);
+  debugLog.markCleanShutdown(reason);
 }
 
 function sendJsAsset(res: http.ServerResponse, code: string): void {
@@ -183,6 +197,33 @@ const server = http.createServer((req, res) => {
       error: state.error,
       services: state.services,
       logs: state.logs.slice(-40),
+      previousRun: debugLog.getPreviousRunInfo(),
+    });
+    return;
+  }
+  if (pathname === "/__acde/debug-log") {
+    const u = new URL(url, `http://${PUBLIC_HOST}`);
+    if (u.searchParams.get("format") === "text") {
+      const prev = debugLog.getPreviousRunInfo();
+      const text = [
+        "=== CURRENT RUN ===",
+        ...debugLog.getCurrentLogTail(150),
+        "",
+        `=== PREVIOUS RUN (uncleanExit=${prev.hadUncleanExit}) ===`,
+        ...prev.tail,
+      ].join("\n");
+      const buf = Buffer.from(text, "utf8");
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Length": String(buf.length),
+      });
+      res.end(buf);
+      return;
+    }
+    sendJson(res, 200, {
+      current: debugLog.getCurrentLogTail(150),
+      previousRun: debugLog.getPreviousRunInfo(),
     });
     return;
   }
@@ -271,7 +312,7 @@ server.listen(LISTEN_PORT, () => {
 
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   process.on(sig, () => {
-    void shutdownAll().finally(() => {
+    void shutdownAll(sig).finally(() => {
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 300).unref();
     });

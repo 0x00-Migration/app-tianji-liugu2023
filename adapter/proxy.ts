@@ -49,8 +49,20 @@ export function renderLoadingHtml(): string {
     .logs {
       margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: #020617;
       border: 1px solid #1e293b; color: #94a3b8; font-family: ui-monospace, monospace;
-      font-size: 11px; line-height: 1.5; max-height: 118px; overflow: hidden;
-      white-space: pre-wrap; word-break: break-all;
+      font-size: 11px; line-height: 1.55; overflow: hidden;
+    }
+    .log-line {
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .prev-crash {
+      display: none; margin-top: 12px; padding: 10px 12px; border-radius: 8px;
+      background: #271705; border: 1px solid #b45309; color: #fde68a; font-size: 12px;
+    }
+    .prev-crash summary { cursor: pointer; font-weight: 600; }
+    .prev-crash pre {
+      margin: 8px 0 0; font-family: ui-monospace, monospace; font-size: 10.5px;
+      line-height: 1.4; white-space: pre-wrap; word-break: break-all;
+      max-height: 180px; overflow: auto; color: #fef3c7;
     }
   </style>
 </head>
@@ -67,7 +79,11 @@ export function renderLoadingHtml(): string {
       <li class="item"><span>Tianji Server (Bun Runtime + VM Sandbox)</span><span class="badge pending" id="s-tianji">pending</span></li>
     </ul>
     <div class="errbox" id="errbox" role="alert"></div>
-    <div class="logs" id="logs">Waiting for services...</div>
+    <details class="prev-crash" id="prev-crash">
+      <summary>Previous run exited unexpectedly (click to inspect debug/memory log)</summary>
+      <pre id="prev-crash-body"></pre>
+    </details>
+    <div class="logs" id="logs"><div class="log-line">Waiting for services...</div></div>
   </main>
   <script>
     async function poll() {
@@ -87,9 +103,20 @@ export function renderLoadingHtml(): string {
           box.style.display = 'block';
           box.textContent = data.error;
         }
+        if (data.previousRun && data.previousRun.hadUncleanExit && Array.isArray(data.previousRun.tail) && data.previousRun.tail.length) {
+          const prevBox = document.getElementById('prev-crash');
+          prevBox.style.display = 'block';
+          document.getElementById('prev-crash-body').textContent = data.previousRun.tail.slice(-20).join('\\n');
+        }
         if (Array.isArray(data.logs) && data.logs.length) {
           const logsEl = document.getElementById('logs');
-          logsEl.textContent = data.logs.slice(-6).join('\\n');
+          logsEl.innerHTML = '';
+          for (const line of data.logs.slice(-5)) {
+            const div = document.createElement('div');
+            div.className = 'log-line';
+            div.textContent = line;
+            logsEl.appendChild(div);
+          }
         }
         if (data.ready) {
           window.location.reload();

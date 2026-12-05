@@ -8,6 +8,11 @@ import path from "node:path";
 import type { Ports, Secrets, StackState } from "./types";
 
 const MAX_LOG_LINES = 300;
+let logSink: ((tag: string, line: string) => void) | null = null;
+
+export function setLogSink(sink: ((tag: string, line: string) => void) | null): void {
+  logSink = sink;
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,7 +29,11 @@ export function pushLog(state: StackState, tag: string, raw: string): void {
     if (state.logs.length > MAX_LOG_LINES) {
       state.logs.splice(0, state.logs.length - MAX_LOG_LINES);
     }
-    console.log(entry);
+    if (logSink) {
+      logSink(tag, line);
+    } else {
+      console.log(entry);
+    }
   }
 }
 
