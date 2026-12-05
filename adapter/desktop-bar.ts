@@ -5,14 +5,25 @@ export const DESKTOP_BAR_JS = `(() => {
   if (window.__TIANJI_ACDE_BAR_MOUNTED__) return;
   window.__TIANJI_ACDE_BAR_MOUNTED__ = true;
 
-  // Dopame OS compatibility: redirect same-origin window.open calls in-window so preview buttons work.
+  const softGo = (path) => {
+    if (typeof window.__TIANJI_SOFT_NAVIGATE__ === "function") {
+      window.__TIANJI_SOFT_NAVIGATE__(path);
+      return;
+    }
+    try {
+      window.history.pushState(null, "", path);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    } catch {}
+  };
+
+  // Dopame OS compatibility: redirect same-origin window.open calls via soft SPA navigation.
   const origOpen = window.open;
   window.open = function (url, target, features) {
     try {
       if (typeof url === "string" && url.trim()) {
         const parsed = new URL(url, window.location.origin);
         if (parsed.origin === window.location.origin) {
-          window.location.href = parsed.pathname + parsed.search + parsed.hash;
+          softGo(parsed.pathname + parsed.search + parsed.hash);
           return window;
         }
       }
@@ -83,13 +94,42 @@ export const DESKTOP_BAR_JS = `(() => {
   pill.id = "tj-acde-pill";
   pill.setAttribute("aria-label", "Tianji Dopame Toolkit");
   pill.innerHTML = \`
-    <a href="/website" aria-label="Go to Website Analytics">Websites</a>
-    <a href="/monitor" aria-label="Go to Monitors">Monitors</a>
-    <a href="/page" aria-label="Go to Status Pages">Status Pages</a>
-    <a href="/__acde/website-test" aria-label="Open Built-in Website Tracking Test Page">Track Test</a>
+    <button type="button" data-tj-nav="/website" aria-label="Go to Website Analytics">Websites</button>
+    <button type="button" data-tj-nav="/monitor" aria-label="Go to Monitors">Monitors</button>
+    <button type="button" data-tj-nav="/page" aria-label="Go to Status Pages">Status Pages</button>
+    <button type="button" id="tj-open-track-test" aria-label="Open Built-in Website Tracking Test Page">Track Test</button>
     <button type="button" id="tj-toggle-drawer" aria-expanded="false" aria-controls="tj-acde-drawer" aria-label="Open Local Monitor Lab and Diagnostics">Lab &amp; Health</button>
   \`;
   document.body.appendChild(pill);
+
+  pill.querySelectorAll("[data-tj-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-tj-nav");
+      if (target) softGo(target);
+    });
+  });
+
+  const trackModal = document.createElement("div");
+  trackModal.id = "tj-track-modal";
+  trackModal.setAttribute("role", "dialog");
+  trackModal.setAttribute("aria-label", "Website Tracking Test Sandbox");
+  trackModal.style.cssText = "display:none;position:fixed;inset:24px;z-index:2147483002;background:#0f172a;border:1px solid #334155;border-radius:14px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,0.65);flex-direction:column;";
+  trackModal.innerHTML = \`
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#1e293b;border-bottom:1px solid #334155;color:#f8fafc;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;">
+      <span>Website Tracking Test Sandbox</span>
+      <button type="button" id="tj-close-track-modal" class="tj-btn" aria-label="Close Website Tracking Test">Close</button>
+    </div>
+    <iframe id="tj-track-iframe" title="Website Tracking Test Sandbox" style="flex:1;width:100%;border:0;background:#0f172a;"></iframe>
+  \`;
+  document.body.appendChild(trackModal);
+  document.getElementById("tj-open-track-test")?.addEventListener("click", () => {
+    const iframe = document.getElementById("tj-track-iframe");
+    if (iframe) iframe.setAttribute("src", "/__acde/website-test?t=" + Date.now());
+    trackModal.style.display = "flex";
+  });
+  document.getElementById("tj-close-track-modal")?.addEventListener("click", () => {
+    trackModal.style.display = "none";
+  });
 
   const drawer = document.createElement("aside");
   drawer.id = "tj-acde-drawer";

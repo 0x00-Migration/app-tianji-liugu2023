@@ -136,7 +136,21 @@ export function renderLoadingHtml(): string {
           const loadingCard = document.querySelector('main.card');
           if (loadingCard) loadingCard.remove();
 
+          if (doc.documentElement) {
+            if (doc.documentElement.className) {
+              document.documentElement.className = doc.documentElement.className;
+            }
+            const rootStyle = doc.documentElement.getAttribute('style');
+            if (rootStyle) document.documentElement.setAttribute('style', rootStyle);
+          }
+
+          const rootFix = document.createElement('style');
+          rootFix.id = 'tj-root-fix';
+          rootFix.textContent = 'html, body, #root { width: 100%; height: 100%; margin: 0; padding: 0; }';
+          document.head.appendChild(rootFix);
+
           const scriptSpecs = [];
+          const cssPromises = [];
           Array.from(doc.head ? doc.head.children : []).forEach((el) => {
             if (el.tagName === 'SCRIPT') {
               const srcAttr = el.getAttribute('src') || '';
@@ -152,9 +166,22 @@ export function renderLoadingHtml(): string {
             }
             if (el.tagName === 'LINK' || el.tagName === 'STYLE' || el.tagName === 'META') {
               if (el.tagName === 'LINK' && (el.getAttribute('rel') || '').toLowerCase() === 'preload') return;
-              document.head.appendChild(document.importNode(el, true));
+              const clone = document.importNode(el, true);
+              if (el.tagName === 'LINK' && (el.getAttribute('rel') || '').toLowerCase() === 'stylesheet') {
+                cssPromises.push(
+                  new Promise((resolve) => {
+                    clone.onload = () => resolve();
+                    clone.onerror = () => resolve();
+                    setTimeout(resolve, 3000);
+                  }),
+                );
+              }
+              document.head.appendChild(clone);
             }
           });
+          if (cssPromises.length > 0) {
+            await Promise.all(cssPromises);
+          }
 
           const bodyClone = doc.body ? document.importNode(doc.body, true) : null;
           if (bodyClone) {
