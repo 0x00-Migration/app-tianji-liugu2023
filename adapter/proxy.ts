@@ -49,7 +49,7 @@ export function renderLoadingHtml(): string {
     .logs {
       margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: #020617;
       border: 1px solid #1e293b; color: #94a3b8; font-family: ui-monospace, monospace;
-      font-size: 11px; line-height: 1.45; max-height: 150px; overflow: auto;
+      font-size: 11px; line-height: 1.5; max-height: 118px; overflow: hidden;
       white-space: pre-wrap; word-break: break-all;
     }
   </style>
@@ -89,8 +89,7 @@ export function renderLoadingHtml(): string {
         }
         if (Array.isArray(data.logs) && data.logs.length) {
           const logsEl = document.getElementById('logs');
-          logsEl.textContent = data.logs.slice(-15).join('\\n');
-          logsEl.scrollTop = logsEl.scrollHeight;
+          logsEl.textContent = data.logs.slice(-6).join('\\n');
         }
         if (data.ready) {
           window.location.reload();

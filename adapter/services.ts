@@ -475,19 +475,40 @@ export async function startTianjiServer(
   sup.children.set("tianji", child);
   attachLogs(state, "tianji", child, path.join(logsDir, "tianji.log"));
 
+  const recentOutput: string[] = [];
+  const captureChunk = (chunk: Buffer) => {
+    for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      recentOutput.push(trimmed);
+      if (recentOutput.length > 25) recentOutput.shift();
+    }
+  };
+  child.stdout?.on("data", captureChunk);
+  child.stderr?.on("data", captureChunk);
+
   let exitedEarly: number | null = null;
-  child.on("exit", (code) => {
-    exitedEarly = code ?? 1;
+  child.on("exit", (code, signal) => {
+    exitedEarly = code ?? (signal ? 128 : 1);
     if (!sup.isShuttingDown()) state.services.tianji = "error";
   });
 
-  await waitForHttpOk(
-    `http://127.0.0.1:${ports.tianji}/health?db=1`,
-    45_000,
-    sup.isShuttingDown,
-  );
+  try {
+    await waitForHttpOk(
+      `http://127.0.0.1:${ports.tianji}/health?db=1`,
+      90_000,
+      () => sup.isShuttingDown() || exitedEarly !== null,
+    );
+  } catch (err) {
+    const tail = recentOutput.length > 0 ? `\n--- tianji output ---\n${recentOutput.slice(-18).join("\n")}` : "";
+    if (exitedEarly !== null) {
+      throw new Error(`Tianji server exited prematurely with code ${exitedEarly}${tail}`);
+    }
+    throw new Error(`${err instanceof Error ? err.message : String(err)}${tail}`);
+  }
   if (exitedEarly !== null) {
-    throw new Error(`Tianji server exited prematurely with code ${exitedEarly}`);
+    const tail = recentOutput.length > 0 ? `\n--- tianji output ---\n${recentOutput.slice(-18).join("\n")}` : "";
+    throw new Error(`Tianji server exited prematurely with code ${exitedEarly}${tail}`);
   }
 
   state.appTargetPort = ports.tianji;
