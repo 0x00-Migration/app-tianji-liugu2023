@@ -50,6 +50,19 @@ async function callBackendJson(path, options, call) {
   return { ok: res.ok, status: res.status, json, text };
 }
 
+function softNavigate(targetPath) {
+  if (typeof window.__TIANJI_SOFT_NAVIGATE__ === "function") {
+    window.__TIANJI_SOFT_NAVIGATE__(targetPath);
+    return;
+  }
+  try {
+    window.history.pushState(null, "", targetPath);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } catch {
+    // ignore
+  }
+}
+
 if (
   !window.__TIANJI_ACDE_ACTIONS_REGISTERED__ &&
   actions &&
@@ -95,7 +108,7 @@ if (
       }
       if (args.navigateToDashboard !== false) {
         setTimeout(() => {
-          window.location.href = "/website";
+          softNavigate("/website");
         }, 120);
       }
       return { ok: true, output: res.json };
@@ -136,7 +149,7 @@ if (
       }
       if (payload.navigateToWebsite && res.json?.dashboardUrl) {
         setTimeout(() => {
-          window.location.href = res.json.dashboardUrl;
+          softNavigate(res.json.dashboardUrl);
         }, 120);
       }
       return { ok: true, output: res.json };
@@ -176,7 +189,7 @@ if (
       }
       if (payload.navigateToMonitor && res.json?.monitorUrl) {
         setTimeout(() => {
-          window.location.href = res.json.monitorUrl;
+          softNavigate(res.json.monitorUrl);
         }, 120);
       }
       return { ok: true, output: res.json };
@@ -216,7 +229,7 @@ if (
       }
       if (payload.openStatusPage !== false && res.json?.statusPageUrl) {
         setTimeout(() => {
-          window.location.href = res.json.statusPageUrl;
+          softNavigate(res.json.statusPageUrl);
         }, 120);
       }
       return { ok: true, output: res.json };

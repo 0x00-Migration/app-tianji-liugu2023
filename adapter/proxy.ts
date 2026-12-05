@@ -11,7 +11,7 @@ export function renderLoadingHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Starting Tianji...</title>
   <script type="module" src="/acde-actions-bridge.js"></script>
-  <style>
+  <style id="tj-shell-style">
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
     body {
@@ -86,46 +86,170 @@ export function renderLoadingHtml(): string {
     <div class="logs" id="logs"><div class="log-line">Waiting for services...</div></div>
   </main>
   <script>
-    async function poll() {
-      try {
-        const res = await fetch('/__acde/status', { cache: 'no-store' });
-        const data = await res.json();
-        document.getElementById('phase').textContent = data.phase || 'Starting...';
-        for (const [k, v] of Object.entries(data.services || {})) {
-          const el = document.getElementById('s-' + k);
-          if (el) {
-            el.textContent = v;
-            el.className = 'badge ' + v;
+    (function () {
+      let mounted = false;
+
+      function loadScriptSequential(spec) {
+        return new Promise((resolve) => {
+          const s = document.createElement('script');
+          if (spec.type) s.type = spec.type;
+          if (spec.noModule) s.noModule = true;
+          if (spec.crossOrigin) s.crossOrigin = spec.crossOrigin;
+          if (spec.src) {
+            s.src = spec.src;
+            s.async = false;
+            s.onload = () => resolve();
+            s.onerror = () => resolve();
+            document.body.appendChild(s);
+          } else {
+            const raw = (spec.text || '').trim();
+            if (!raw) {
+              resolve();
+              return;
+            }
+            s.textContent = raw;
+            document.body.appendChild(s);
+            resolve();
           }
-        }
-        if (data.error) {
+        });
+      }
+
+      async function mountTianjiApp(targetPath) {
+        if (mounted) return;
+        mounted = true;
+        try {
+          const reqPath = targetPath || '/';
+          const res = await fetch(reqPath, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+          });
+          if (!res.ok && res.status !== 404) {
+            throw new Error('Failed to load Tianji UI (HTTP ' + res.status + ')');
+          }
+          const html = await res.text();
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          if (doc.title) document.title = doc.title;
+
+          const shellStyle = document.getElementById('tj-shell-style');
+          if (shellStyle) shellStyle.remove();
+          const loadingCard = document.querySelector('main.card');
+          if (loadingCard) loadingCard.remove();
+
+          const scriptSpecs = [];
+          Array.from(doc.head ? doc.head.children : []).forEach((el) => {
+            if (el.tagName === 'SCRIPT') {
+              const srcAttr = el.getAttribute('src') || '';
+              if (srcAttr.includes('acde-actions-bridge.js')) return;
+              scriptSpecs.push({
+                src: srcAttr,
+                type: el.getAttribute('type') || '',
+                noModule: el.hasAttribute('nomodule'),
+                crossOrigin: el.getAttribute('crossorigin') || '',
+                text: el.textContent || '',
+              });
+              return;
+            }
+            if (el.tagName === 'LINK' || el.tagName === 'STYLE' || el.tagName === 'META') {
+              if (el.tagName === 'LINK' && (el.getAttribute('rel') || '').toLowerCase() === 'preload') return;
+              document.head.appendChild(document.importNode(el, true));
+            }
+          });
+
+          const bodyClone = doc.body ? document.importNode(doc.body, true) : null;
+          if (bodyClone) {
+            Array.from(bodyClone.querySelectorAll('script')).forEach((el) => {
+              const srcAttr = el.getAttribute('src') || '';
+              if (!srcAttr.includes('acde-actions-bridge.js')) {
+                scriptSpecs.push({
+                  src: srcAttr,
+                  type: el.getAttribute('type') || '',
+                  noModule: el.hasAttribute('nomodule'),
+                  crossOrigin: el.getAttribute('crossorigin') || '',
+                  text: el.textContent || '',
+                });
+              }
+              el.remove();
+            });
+            document.body.className = bodyClone.className || '';
+            document.body.removeAttribute('style');
+            document.body.innerHTML = bodyClone.innerHTML;
+          }
+
+          for (const spec of scriptSpecs) {
+            await loadScriptSequential(spec);
+          }
+        } catch (err) {
+          mounted = false;
           const box = document.getElementById('errbox');
-          box.style.display = 'block';
-          box.textContent = data.error;
-        }
-        if (data.previousRun && data.previousRun.hadUncleanExit && Array.isArray(data.previousRun.tail) && data.previousRun.tail.length) {
-          const prevBox = document.getElementById('prev-crash');
-          prevBox.style.display = 'block';
-          document.getElementById('prev-crash-body').textContent = data.previousRun.tail.slice(-20).join('\\n');
-        }
-        if (Array.isArray(data.logs) && data.logs.length) {
-          const logsEl = document.getElementById('logs');
-          logsEl.innerHTML = '';
-          for (const line of data.logs.slice(-5)) {
-            const div = document.createElement('div');
-            div.className = 'log-line';
-            div.textContent = line;
-            logsEl.appendChild(div);
+          if (box) {
+            box.style.display = 'block';
+            box.textContent = String(err && err.message ? err.message : err);
           }
         }
-        if (data.ready) {
-          window.location.reload();
-          return;
-        }
-      } catch (e) {}
-      setTimeout(poll, 800);
-    }
-    poll();
+      }
+
+      window.__TIANJI_SOFT_NAVIGATE__ = function (url) {
+        try {
+          const parsed = new URL(url || '/', window.location.origin);
+          if (parsed.origin !== window.location.origin) return;
+          const nextPath = parsed.pathname + parsed.search + parsed.hash;
+          window.history.pushState(null, '', nextPath);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } catch (_) {}
+      };
+
+      async function poll() {
+        try {
+          const res = await fetch('/__acde/status', { cache: 'no-store' });
+          const data = await res.json();
+          const phaseEl = document.getElementById('phase');
+          if (phaseEl) phaseEl.textContent = data.phase || 'Starting...';
+          for (const [k, v] of Object.entries(data.services || {})) {
+            const el = document.getElementById('s-' + k);
+            if (el) {
+              el.textContent = v;
+              el.className = 'badge ' + v;
+            }
+          }
+          if (data.error) {
+            const box = document.getElementById('errbox');
+            if (box) {
+              box.style.display = 'block';
+              box.textContent = data.error;
+            }
+          }
+          if (data.previousRun && data.previousRun.hadUncleanExit && Array.isArray(data.previousRun.tail) && data.previousRun.tail.length) {
+            const prevBox = document.getElementById('prev-crash');
+            if (prevBox) {
+              prevBox.style.display = 'block';
+              const body = document.getElementById('prev-crash-body');
+              if (body) body.textContent = data.previousRun.tail.slice(-20).join('\\n');
+            }
+          }
+          if (Array.isArray(data.logs) && data.logs.length) {
+            const logsEl = document.getElementById('logs');
+            if (logsEl) {
+              logsEl.innerHTML = '';
+              for (const line of data.logs.slice(-5)) {
+                const div = document.createElement('div');
+                div.className = 'log-line';
+                div.textContent = line;
+                logsEl.appendChild(div);
+              }
+            }
+          }
+          if (data.ready) {
+            // Soft-mount Tianji SPA directly via fetch + DOMParser so Dopame OS (acdes 1.2.3)
+            // never triggers a top-level reload/Bad Gateway teardown.
+            await mountTianjiApp('/');
+            return;
+          }
+        } catch (e) {}
+        setTimeout(poll, 800);
+      }
+      poll();
+    })();
   </script>
 </body>
 </html>`;
