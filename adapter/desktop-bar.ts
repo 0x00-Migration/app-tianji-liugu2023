@@ -30,6 +30,23 @@ export const DESKTOP_BAR_JS = `(() => {
     }
   }, true);
 
+  // Guard against Radix AlertDialog leaving body pointer-events:none stuck when unmounting
+  // during route navigation (e.g. after deleting a status page / monitor / website).
+  const ensureBodyInteractive = () => {
+    if (document.body && document.body.style.pointerEvents === "none") {
+      const hasOpenModal = document.querySelector(
+        '[role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"], [data-radix-popper-content-wrapper]'
+      );
+      if (!hasOpenModal) {
+        document.body.style.pointerEvents = "";
+      }
+    }
+  };
+  new MutationObserver(() => {
+    setTimeout(ensureBodyInteractive, 120);
+  }).observe(document.body, { attributes: true, attributeFilter: ["style"] });
+  window.addEventListener("popstate", () => setTimeout(ensureBodyInteractive, 150));
+
   const softGo = (path) => {
     if (typeof window.__TIANJI_SOFT_NAVIGATE__ === "function") {
       window.__TIANJI_SOFT_NAVIGATE__(path);
@@ -62,14 +79,15 @@ export const DESKTOP_BAR_JS = `(() => {
   const style = document.createElement("style");
   style.textContent = \`
     #tj-acde-pill {
-      position: fixed; right: 14px; bottom: 14px; z-index: 2147483000;
+      position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 2147483000;
       display: flex; align-items: center; gap: 6px;
       background: rgba(15, 23, 42, 0.94); color: #f8fafc;
       border: 1px solid #334155; border-radius: 999px;
-      padding: 6px 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.35);
+      padding: 5px 9px; box-shadow: 0 8px 28px rgba(0,0,0,0.35);
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       font-size: 12px;
     }
+    #tj-acde-pill.collapsed [data-tj-collapsible] { display: none; }
     #tj-acde-pill button, #tj-acde-pill a {
       background: #1e293b; color: #e2e8f0; border: 1px solid #475569;
       border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600;
@@ -119,13 +137,20 @@ export const DESKTOP_BAR_JS = `(() => {
   pill.id = "tj-acde-pill";
   pill.setAttribute("aria-label", "Tianji Dopame Toolkit");
   pill.innerHTML = \`
-    <button type="button" data-tj-nav="/website" aria-label="Go to Website Analytics">Websites</button>
-    <button type="button" data-tj-nav="/monitor" aria-label="Go to Monitors">Monitors</button>
-    <button type="button" data-tj-nav="/page" aria-label="Go to Status Pages">Status Pages</button>
-    <button type="button" id="tj-open-track-test" aria-label="Open Built-in Website Tracking Test Page">Track Test</button>
-    <button type="button" id="tj-toggle-drawer" aria-expanded="false" aria-controls="tj-acde-drawer" aria-label="Open Local Monitor Lab and Diagnostics">Lab &amp; Health</button>
+    <button type="button" data-tj-collapsible="1" data-tj-nav="/website" aria-label="Go to Website Analytics">Websites</button>
+    <button type="button" data-tj-collapsible="1" data-tj-nav="/monitor" aria-label="Go to Monitors">Monitors</button>
+    <button type="button" data-tj-collapsible="1" data-tj-nav="/page" aria-label="Go to Status Pages">Status Pages</button>
+    <button type="button" data-tj-collapsible="1" id="tj-open-track-test" aria-label="Open Built-in Website Tracking Test Page">Track Test</button>
+    <button type="button" data-tj-collapsible="1" id="tj-toggle-drawer" aria-expanded="false" aria-controls="tj-acde-drawer" aria-label="Open Local Monitor Lab and Diagnostics">Lab &amp; Health</button>
+    <button type="button" id="tj-collapse-pill" aria-label="Collapse or expand Dopame toolkit" title="Collapse / Expand">−</button>
   \`;
   document.body.appendChild(pill);
+
+  document.getElementById("tj-collapse-pill")?.addEventListener("click", () => {
+    const collapsed = pill.classList.toggle("collapsed");
+    const btn = document.getElementById("tj-collapse-pill");
+    if (btn) btn.textContent = collapsed ? "Toolkit" : "−";
+  });
 
   pill.querySelectorAll("[data-tj-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -313,6 +338,7 @@ console.log("HTTP status:", res.status);
 return res.status === 200 ? 1 : -1;</textarea>
       <div class="tj-row">
         <button type="button" class="tj-btn primary" id="tj-run-script" aria-label="Run custom monitor script in Bun sandbox">Run in Sandbox</button>
+        <button type="button" class="tj-btn" id="tj-copy-script" aria-label="Copy custom monitor script">Copy Script</button>
       </div>
       <div class="tj-out" id="tj-script-out" style="display:none;"></div>
     </section>
@@ -425,6 +451,21 @@ return res.status === 200 ? 1 : -1;</textarea>
     const d = await r.json();
     out.textContent = JSON.stringify(d, null, 2);
     refreshEndpoint();
+  });
+
+  document.getElementById("tj-copy-script").addEventListener("click", async () => {
+    const code = document.getElementById("tj-script-code").value || "";
+    const btn = document.getElementById("tj-copy-script");
+    try {
+      await navigator.clipboard.writeText(code);
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = "Copy Script"; }, 1200);
+    } catch {
+      const ta = document.getElementById("tj-script-code");
+      if (ta) { ta.focus(); ta.select(); document.execCommand("copy"); }
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = "Copy Script"; }, 1200);
+    }
   });
 
   document.getElementById("tj-run-script").addEventListener("click", async () => {

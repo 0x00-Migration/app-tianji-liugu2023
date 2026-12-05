@@ -28,7 +28,7 @@
 
 ## 服务
 - **随包带的**：
-  - **PostgreSQL 16.4.0**（Linux x86_64 二进制，来自 `theseus-rs/postgresql-binaries`，Maven `embedded-postgres` 为自动回退源）：纯 `AF_UNIX` 模式运行（`listen_addresses=`，零宿主 TCP 端口监听），套接字目录为 `/run/user/<uid>/tj-<hash>`（若路径超长则自动回退 `/tmp/tj-<hash>`，严格低于 Linux 108 字节 `sun_path` 限制），数据持久化在 `$ACDE_APP_DATA/data/postgres`。
+  - **PostgreSQL 16.4.0**（Linux x86_64 二进制，来自 `theseus-rs/postgresql-binaries`，Maven `embedded-postgres` 为自动回退源；构建期自动通过 `ldd` 收集并打包 `libssl.so.3`、`libcrypto.so.3`、`libxml2.so.2`、`libicu*.so`、`krb5`、`zstd`/`lz4`/`lzma` 等 15 个非 glibc 共享库，适配 Dopame OS OpenSSL 4 / ICU 78 环境）：纯 `AF_UNIX` 模式运行（`listen_addresses=`，零宿主 TCP 端口监听），套接字目录为 `/run/acde/tj-<hash>`（若路径超长则自动回退 `/tmp/tj-<hash>`），数据持久化在 `~/.local/share/acde/storage/app-tianji/data/postgres`（或 `$ACDE_APP_DATA/data/postgres`）。
   - **Tianji 2.2.0 后端服务**：直接运行于 Dopame OS 自带的 Bun 运行时（无需额外打包 Node.js），启动时自动分配 `127.0.0.1` 空闲回环端口并由 `server.ts`（经 `acde-listen.js` 映射至 `$ACDE_APP_SOCKETS/3000.sock`）统一反代 HTTP 与 Socket.IO WebSocket。
   - **内置可控 HTTP 测试接口与本地 Webhook 告警接收器**：运行于 `127.0.0.1` 动态分配的回环端口（`/health` 供 HTTP/自定义脚本监控探测，`/webhook` 接收 Tianji Webhook 告警），由 `server.ts` 统一管理生命周期并在应用关闭时有序退出。
 - **现场安装的**：无。
@@ -52,7 +52,7 @@ bun scripts/e2e-verify.mjs   # 在临时干净目录模拟 acde-listen.js 跑通
 - 默认开启 `ALLOW_REGISTER=true`（允许直接在界面注册账号）与 `ALLOW_PRIVATE_NETWORK_REQUESTS=1`（允许 HTTP 监控、自定义脚本监控与 Webhook 告警访问本机 `127.0.0.1` 测试接口）。
 - 默认开启 `CACHE_MEMORY_ONLY=1`，单机桌面场景下使用内存 Keyv 缓存，无需额外部署 Redis 或 ClickHouse。
 - 自定义脚本监控运行在 Bun `node:vm` 沙箱中而非 `isolated-vm`（不提供 V8 独立堆精确字节限额，但保留同步/异步超时终止、全局隔离和 SSRF 校验）。
-- 窗口右下角提供可折叠的 **Tianji Dopame Toolkit** 快捷条，一键进入内置网站测试页、HTTP 测试靶场、Bun 沙箱调试器、本地 Webhook 告警查看器与诊断报告导出。
+- 窗口底部正中提供可一键折叠的 **Tianji Dopame Toolkit** 快捷条，一键切换核心模块或打开内置网站统计测试弹窗、HTTP 测试靶场、Bun 沙箱调试器（支持一键复制脚本）、本地 Webhook 告警查看器与诊断报告导出。
 
 ### 已知问题与限制
 - 为控制应用包体积，未随包内置约 65 MB 的 `GeoLite2-City.mmdb` 离线 IP 地理库；本地 `127.0.0.1` / `acde.local` 上报本身不依赖地理库，公网访客地理位置字段将显示为空，不影响 PV/UV/事件统计。
@@ -111,4 +111,4 @@ bun scripts/e2e-verify.mjs   # 在临时干净目录模拟 acde-listen.js 跑通
 | `control_test_endpoint` | 查看或调整内置 HTTP 测试接口状态码（如 200/500）、延迟毫秒数或重置命中数 | “把 Tianji 的内置测试接口切成 500 故障状态” |
 
 ## AI 工具
-- 开发、迁移排障与自动化测试过程中使用了 **Claude Code**。
+- 开发、迁移排障与真机验证过程中使用了 **Claude Code** 与 **Antigravity**。

@@ -147,17 +147,25 @@ diff --git a/src/client/api/authjs/useAuth.ts b/src/client/api/authjs/useAuth.ts
 index 11111111..22222222 100644
 --- a/src/client/api/authjs/useAuth.ts
 +++ b/src/client/api/authjs/useAuth.ts
-@@ -115,8 +115,11 @@ export function useAuth() {
+@@ -5,9 +5,11 @@ import { toast } from 'sonner';
+ import { trpc } from '../trpc';
+ import { useTranslation } from '@i18next-toolkit/react';
+ import { BuiltInProviderType } from '@auth/core/providers';
++import { useNavigate } from '@tanstack/react-router';
+ 
+ export function useAuth() {
+   const trpcUtils = trpc.useUtils();
++  const navigate = useNavigate();
+   const { t } = useTranslation();
+ 
+   const getLoginError = (res: SignInResponse, fallback: string) => {
+@@ -115,8 +117,8 @@ export function useAuth() {
        redirect: false,
      });
  
--    useUserStore.setState({ info: null });
++    await navigate({ to: '/login', replace: true });
+     useUserStore.setState({ info: null });
 -    window.location.href = '/login'; // not good, need to invest to find better way.
-+    window.history.pushState(null, '', '/login');
-+    window.dispatchEvent(new PopStateEvent('popstate'));
-+    window.setTimeout(() => {
-+      useUserStore.setState({ info: null });
-+    }, 80);
    });
  
    return {
