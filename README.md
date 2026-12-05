@@ -20,11 +20,11 @@
    - `src/server/utils/detect.ts`：在未携带 `GeoLite2-City.mmdb` 时安全跳过 GeoIP 查询，避免访问统计请求抛出 `ENOENT`。
    - `src/server/app.ts`：通过 `TIANJI_PUBLIC_DIR` 显式定位前端静态资源目录，不依赖 `process.cwd()`。
 3. **Dopame OS 网页兼容性与无障碍语义增强**（对应 `patches/0003-dopame-web-compat-and-a11y.patch`）
-   - 移除状态页预览按钮的 `target="_blank"`，确保在 Dopame OS 窗口内直接跳转打开 `/status/<slug>`。
+   - 移除状态页预览按钮的 `target="_blank"`，确保在 Dopame OS 窗口内直接跳转打开 `/status/<slug>`；将退出登录（`src/client/api/authjs/useAuth.ts`）与会话过期跳转（`src/client/api/request.ts`）的 `window.location.href = '/login'` 改为 SPA 软路由（`useNavigate` / `history.pushState`），避免触发 Dopame OS 顶层整页跳转异常。
    - 为登录页、注册页、主布局导航/工具栏/资源列表/主内容区及状态页操作按钮补充 `role`、`aria-label` 与 `<main>` 语义标签，方便系统总管识别与操作。
 4. **Dopame 适配层与随包服务编排**（`server.ts`、`adapter/*`、`public/acde-actions-bridge.js`、`scripts/*`）
-   - 构建期自动下载并打包 PostgreSQL 16.4.0 Linux x86_64 二进制，编译 Tianji `@tianji/shared`、`tracker.js`、Vite React 前端、TypeScript 后端及含 `debian-openssl-3.0.x`/`debian-openssl-1.1.x` 引擎的 `@prisma/client`，并将前端 ES 模块静态资源同步至 `public/`（供 `.acde/web/` 本地加载，满足 `libacde` 要求）。
-   - 启动期自动初始化 PostgreSQL 数据目录、执行 104 项 Prisma 数据库迁移、启动 Tianji 服务与内置本地 HTTP 测试接口/Webhook 告警接收器，并向页面注入 `acde:actions` 桥接脚本和右下角 Dopame 本地实验工具栏。
+   - 构建期自动下载并打包 PostgreSQL 16.4.0 Linux x86_64 二进制及 15 个非 glibc 共享库，编译 Tianji `@tianji/shared`、`tracker.js`、Vite React 前端、TypeScript 后端及含 `debian-openssl-3.0.x`/`debian-openssl-1.1.x` 引擎的 `@prisma/client`，并将前端 ES 模块静态资源同步至 `public/`（供 `.acde/web/` 本地加载，满足 `libacde` 要求）。
+   - 启动期自动解压运行包至 `$XDG_CACHE_HOME/runtime/`、初始化 PostgreSQL 数据目录、离线执行 104 项 Prisma 数据库迁移、启动 Tianji 服务与内置本地 HTTP 测试接口/Webhook 告警接收器，就绪后以软挂载方式进入 Tianji SPA 并注入 `acde:actions` 桥接脚本与底部可折叠 Dopame 本地实验工具栏。
 
 ## 服务
 - **随包带的**：
@@ -37,8 +37,8 @@
 
 ### 安装与启动（干净 Dopame OS 1.2.3）
 - 安装后直接打开应用，**无需手动安装依赖、配置数据库或执行任何命令**。
-- 首次启动会自动解压内置运行包、初始化 PostgreSQL 16 数据库、自动执行 Prisma 全部表结构迁移并启动 Tianji；期间窗口显示实时启动进度页，就绪后自动刷新进入登录页。
-- 关闭应用后所有用户账号、网站、访问统计记录、监控配置、探测历史、状态页及随机生成的密钥（`$ACDE_APP_DATA/config/secrets.json`）均持久保存在 `$ACDE_APP_DATA`，重新打开后数据完好保留。
+- 首次启动会自动解压内置运行包至持久化缓存目录（`$XDG_CACHE_HOME/runtime/`）、初始化 PostgreSQL 16 数据库、自动离线执行 Prisma 全部表结构迁移并启动 Tianji；期间窗口显示实时启动进度页，就绪后自动软挂载进入登录页。
+- 关闭应用后所有用户账号、网站、访问统计记录、监控配置、探测历史、状态页及随机生成的密钥（`config/secrets.json`）均持久保存在 Dopame OS 绑定持久化目录 `~/.local/share/acde/storage/app-tianji`（非 Dopame 环境回退至 `$ACDE_APP_DATA`），重新打开后数据完好保留。
 
 ### 本地构建与验证命令
 ```sh
@@ -65,10 +65,10 @@ bun scripts/e2e-verify.mjs   # 在临时干净目录模拟 acde-listen.js 跑通
    - 操作步骤：启动应用等待就绪后自动进入 `/login`，点击「Register」进入 `/register`，输入用户名与密码提交注册；注册后自动登录进入工作区；也可退出登录后在 `/login` 重新登录（或重启应用后登录）。
    - 应该看到：注册成功后自动创建个人工作区并跳转至 `/website` 控制台，页面顶部/侧栏正常显示当前账号，刷新或关闭重启应用后登录状态与数据保持一致。
 2. **添加网站，测试页上报访问**
-   - 操作步骤：在左侧导航进入「Websites」→ 点击添加网站（例如名称填 `Dopame Demo`，域名填 `acde.local`）→ 点击右下角快捷条中的 **Track Test** 打开内置测试页 `/__acde/website-test` → 选中刚创建的网站 → 点击 **Load /tracker.js & Auto-Report** 或 **Report Pageview** / **Simulate 3-Page Journey** → 等待约 2–3 秒批量落库后点击 **Open Analytics** 返回网站统计页。
-   - 应该看到：测试页日志显示 `POST /api/website/send` 返回 `200 OK` 与会话 token；网站统计面板出现对应的 Pageviews、Visitors 及路径/事件数据。
+   - 操作步骤：在左侧导航进入「Websites」→ 点击添加网站（例如名称填 `Dopame Demo`，域名填 `acde.local`）→ 点击底部工具条中的 **Track Test** 打开页内网站统计测试弹窗 → 选中刚创建的网站 → 点击 **Load /tracker.js & Auto-Report** 或 **Report Pageview** / **Simulate 3-Page Journey** → 等待约 2–3 秒批量落库后点击 **Open Analytics** 返回网站统计页。
+   - 应该看到：测试弹窗日志显示 `POST /api/website/send` 返回 `200 OK` 与会话 token；网站统计面板出现对应的 Pageviews、Visitors 及路径/事件数据。
 3. **新建对测试接口的 HTTP 监控（及自定义脚本监控与告警）**
-   - 操作步骤：点击右下角 **Lab & Health** 打开本地实验抽屉，复制「1. Built-in HTTP Test Endpoint」中的 `http://127.0.0.1:<port>/health` 地址 → 进入左侧「Monitors」→ 新建 `HTTP` 类型监控，填入该 URL（探测周期可设为 `20` 秒）并保存；可选在「Settings → Notifications」添加 Webhook 通知指向抽屉中显示的 `http://127.0.0.1:<port>/webhook` 并关联到该监控，随后在抽屉点击 **500 Error** 触发故障再点 **200 OK** 恢复；亦可在抽屉第 2 节或「Custom Script」监控中运行自定义 JS 脚本验证 Bun 沙箱。
+   - 操作步骤：点击底部工具条 **Lab & Health** 打开本地实验抽屉，复制「1. Built-in HTTP Test Endpoint」中的 `http://127.0.0.1:<port>/health` 地址 → 进入左侧「Monitors」→ 新建 `HTTP` 类型监控，填入该 URL（探测周期可设为 `20` 秒）并保存；可选在「Settings → Notifications」添加 Webhook 通知指向抽屉中显示的 `http://127.0.0.1:<port>/webhook` 并关联到该监控，随后在抽屉点击 **500 Error** 触发故障再点 **200 OK** 恢复；亦可在抽屉第 2 节点击 **Run in Sandbox** 或 **Copy Script** 到「Custom Script」监控中运行自定义 JS 脚本验证 Bun 沙箱。
    - 应该看到：HTTP 监控详情页实时显示绿色 UP 状态与毫秒级响应曲线（`>= 1ms`）；切至 `500 Error` 后状态变为 DOWN 并在抽屉「3. Local Webhook Alert Sink」捕获到真实告警 JSON；自定义脚本在 Bun 沙箱中执行成功并返回状态值与 `console.log` 日志。
 4. **建状态页并显示监控结果**
    - 操作步骤：进入左侧「Pages」→ 新建「Status Page」，填写标题与 `slug`（如 `local-status`），勾选前面创建的 HTTP 监控并保存 → 点击详情页的「Preview」按钮。
@@ -77,12 +77,12 @@ bun scripts/e2e-verify.mjs   # 在临时干净目录模拟 acde-listen.js 跑通
 ## 新功能
 1. **内置可控 HTTP 测试靶场与故障模拟器**
    - 用途：在无外部网络或无第三方测试服务的情况下，随时提供真实 `127.0.0.1` HTTP 接口并一键模拟 `200 OK`、`500 Error` 及 `300ms` 慢响应，用于验证监控探测、延迟曲线和故障恢复。
-   - 验证步骤：点击右下角 **Lab & Health** → 查看内置测试地址与命中计数 → 点击 **Quick Probe** 返回 HTTP 200 → 切换 **500 Error** 后再次 **Quick Probe** 或等待监控探测，确认返回 HTTP 500 且命中计数递增。
-2. **内置网站访问统计测试沙盒页（`/__acde/website-test`）**
+   - 验证步骤：点击底部工具条 **Lab & Health** → 查看内置测试地址与命中计数 → 点击 **Quick Probe** 返回 HTTP 200 → 切换 **500 Error** 后再次 **Quick Probe** 或等待监控探测，确认返回 HTTP 500 且命中计数递增。
+2. **内置网站访问统计测试沙盒（页内弹窗 + `/__acde/website-test`）**
    - 用途：自动读取当前工作区网站列表，加载真实的 `/tracker.js` 脚本，并提供一键上报页面访问（PV）、自定义事件（`demo_click`）与 3 页连续访问路径的交互面板，降低本地验证网站统计的门槛。
-   - 验证步骤：先在 Tianji 添加任意网站 → 点击右下角 **Track Test** → 选择该网站并点击 **Simulate 3-Page Journey** → 约 3 秒后点击 **Open Analytics** 查看实时入库的访问统计图表。
+   - 验证步骤：先在 Tianji 添加任意网站 → 点击底部工具条 **Track Test** → 选择该网站并点击 **Simulate 3-Page Journey** → 约 3 秒后点击 **Open Analytics** 查看实时入库的访问统计图表。
 3. **内置本地 Webhook 告警接收器与 Bun VM 沙箱实时调试器**
-   - 用途：在本地无外网通知渠道时，提供 `http://127.0.0.1:<port>/webhook` 接收并展示 Tianji 发出的真实 UP/DOWN Webhook 告警；同时在抽屉内直接调试自定义监控脚本，直观验证替代 `isolated-vm` 的 Bun `node:vm` 沙箱。
+   - 用途：在本地无外网通知渠道时，提供 `http://127.0.0.1:<port>/webhook` 接收并展示 Tianji 发出的真实 UP/DOWN Webhook 告警；同时在抽屉内直接调试并一键复制自定义监控脚本，直观验证替代 `isolated-vm` 的 Bun `node:vm` 沙箱。
    - 验证步骤：在 **Lab & Health** 抽屉第 2 节点击 **Run in Sandbox**，查看返回的 `result: 1`、`sandboxEngine: "bun-node-vm"` 及日志；在 Tianji 配置 Webhook 通知指向第 3 节地址并触发监控故障后，点击 **Refresh Alerts** 查看捕获的告警详情。
 4. **运行态一键诊断与可观测性报告导出**
    - 用途：实时检查内置 PostgreSQL（AF_UNIX）、数据库迁移、Tianji 服务与测试接口状态，并支持将当前工作区的网站、监控、状态页及捕获告警一键导出为 JSON 或 Markdown 报告。
@@ -96,7 +96,7 @@ bun scripts/e2e-verify.mjs   # 在临时干净目录模拟 acde-listen.js 跑通
 - 注册页（`upstream/src/client/routes/register.tsx`，经 `patches/0003`）：`<main role="main" aria-label="Tianji Register">`、用户名与密码输入框 `aria-label`。
 - 主工作区布局（`upstream/src/client/components/layout/DesktopLayout.tsx`，经 `patches/0003`）：侧栏导航 `role="navigation" aria-label="Primary navigation"`、顶部栏 `role="banner" aria-label="Workspace toolbar"`、资源列表 `aria-label="Resource list"`、主内容区 `role="main" aria-label="Workspace content"`。
 - 状态页管理详情（`upstream/src/client/routes/page/$slug/index.tsx`，经 `patches/0003`）：编辑、删除、预览按钮补充 `aria-label` 并改为窗口内导航。
-- 启动页（`adapter/proxy.ts`）、内置网站测试页（`adapter/website-test-page.ts`）及右下角本地实验工具栏与抽屉（`adapter/desktop-bar.ts`）：完整提供 `<main>`、`<nav>`、`<section>`、`role="dialog"`、`role="log"` 及每个输入框和按钮的 `<label>` / `aria-label`。
+- 启动页（`adapter/proxy.ts`）、内置网站测试页（`adapter/website-test-page.ts`）及底部可折叠本地实验工具栏与抽屉（`adapter/desktop-bar.ts`）：完整提供 `<main>`、`<nav>`、`<section>`、`role="dialog"`、`role="log"` 及每个输入框和按钮的 `<label>` / `aria-label`。
 
 ### 总管能调用
 在 `acde.config.jsonc` 声明并通过 `public/acde-actions-bridge.js`（`acde:actions`）注册了以下 **6 个 action**，覆盖全部核心功能与测试工具：
