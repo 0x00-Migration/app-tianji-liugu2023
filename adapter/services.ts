@@ -357,7 +357,23 @@ async function connectWithRetry(database) {
   pushLog(state, "postgres", `PostgreSQL 16 ready over AF_UNIX (${pgSockFile})`);
 }
 
+function buildBundledLibPath(pgDir: string): string {
+  const pgLib = path.join(pgDir, "lib");
+  return `${pgLib}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`;
+}
+
+function findPrismaEngine(tianjiDir: string, filename: string): string | null {
+  const candidates = [
+    path.join(tianjiDir, "node_modules", ".prisma", "client", filename),
+    path.join(tianjiDir, "node_modules", "@prisma", "engines", filename),
+    path.join(tianjiDir, "src", "server", "node_modules", ".prisma", "client", filename),
+    path.join(tianjiDir, "src", "server", "node_modules", "@prisma", "engines", filename),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
 export async function runPrismaMigrations(
+  pgDir: string,
   tianjiDir: string,
   databaseUrl: string,
   state: StackState,
@@ -370,13 +386,16 @@ export async function runPrismaMigrations(
     path.join(tianjiDir, "node_modules", "prisma", "build", "index.js"),
   ];
   const prismaCli = prismaCandidates.find((p) => fs.existsSync(p)) || prismaCandidates[0]!;
+  const schemaEngine = findPrismaEngine(tianjiDir, "schema-engine-debian-openssl-3.0.x");
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    LD_LIBRARY_PATH: buildBundledLibPath(pgDir),
     DATABASE_URL: databaseUrl,
     NODE_ENV: "production",
     CHECKPOINT_DISABLE: "1",
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
+    ...(schemaEngine ? { PRISMA_SCHEMA_ENGINE_BINARY: schemaEngine } : {}),
   };
 
   const { stdout } = await runCommand(
@@ -392,6 +411,7 @@ export async function runPrismaMigrations(
 }
 
 export async function startTianjiServer(
+  pgDir: string,
   tianjiDir: string,
   ports: Ports,
   databaseUrl: string,
@@ -405,9 +425,11 @@ export async function startTianjiServer(
   const serverDir = path.join(tianjiDir, "src", "server");
   const entryJs = path.join(serverDir, "dist", "src", "server", "main.js");
   const publicDir = path.join(serverDir, "public");
+  const queryEngine = findPrismaEngine(tianjiDir, "libquery_engine-debian-openssl-3.0.x.so.node");
 
   const tianjiEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    LD_LIBRARY_PATH: buildBundledLibPath(pgDir),
     NODE_ENV: "production",
     PORT: String(ports.tianji),
     DATABASE_URL: databaseUrl,
@@ -423,6 +445,7 @@ export async function startTianjiServer(
     ENABLE_FUNCTION_WORKER: "1",
     PUBLIC_URL: `http://${publicHost}`,
     TIANJI_PUBLIC_DIR: publicDir,
+    ...(queryEngine ? { PRISMA_QUERY_ENGINE_LIBRARY: queryEngine } : {}),
   };
 
   pushLog(state, "tianji", `Starting Tianji server on Bun (127.0.0.1:${ports.tianji})...`);

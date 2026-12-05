@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -93,6 +93,133 @@ async function downloadFile(urlOrList, dest) {
   throw lastErr || new Error(`Failed to download ${path.basename(dest)}`);
 }
 
+// Core glibc / compiler runtime libraries that must come from the host OS
+const SYSTEM_LIB_PREFIXES = [
+  "linux-vdso.so",
+  "ld-linux",
+  "libc.so",
+  "libm.so",
+  "libdl.so",
+  "librt.so",
+  "libpthread.so",
+  "libresolv.so",
+  "libstdc++.so",
+  "libgcc_s.so",
+  "libnss_",
+  "libnsl.so",
+  "libutil.so",
+];
+
+function isSystemCoreLib(soname) {
+  return SYSTEM_LIB_PREFIXES.some((p) => soname.startsWith(p));
+}
+
+function parseLddOutput(output) {
+  const libs = [];
+  const missing = [];
+  for (const rawLine of output.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const notFound = line.match(/^(\S+)\s+=>\s+not found$/);
+    if (notFound) {
+      missing.push(notFound[1]);
+      continue;
+    }
+    const resolved = line.match(/^(\S+)\s+=>\s+(\/\S+)\s+\(/);
+    if (resolved) {
+      libs.push({ soname: resolved[1], resolvedPath: resolved[2] });
+    }
+  }
+  return { libs, missing };
+}
+
+function bundleLinuxSharedLibs(stageDir) {
+  if (process.platform !== "linux") {
+    console.warn(
+      "[binaries] non-Linux build host detected; skipping Linux shared-lib bundling (CI on Linux will bundle them).",
+    );
+    return;
+  }
+
+  const libDir = path.join(stageDir, "lib");
+  fs.mkdirSync(libDir, { recursive: true });
+  const env = {
+    ...process.env,
+    LD_LIBRARY_PATH: `${libDir}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`,
+  };
+
+  const queue = [
+    path.join(stageDir, "bin", "initdb"),
+    path.join(stageDir, "bin", "postgres"),
+    path.join(stageDir, "bin", "pg_ctl"),
+    path.join(stageDir, "bin", "psql"),
+    path.join(libDir, "libpq.so.5"),
+  ].filter((p) => fs.existsSync(p));
+
+  const inspected = new Set();
+  const copied = new Set();
+
+  while (queue.length > 0) {
+    const target = queue.shift();
+    if (!target || inspected.has(target)) continue;
+    inspected.add(target);
+
+    let out = "";
+    try {
+      out = execFileSync("ldd", [target], { env, encoding: "utf8" });
+    } catch {
+      continue;
+    }
+
+    const { libs } = parseLddOutput(out);
+    for (const { soname, resolvedPath } of libs) {
+      if (isSystemCoreLib(soname)) continue;
+      if (resolvedPath.startsWith(libDir + path.sep)) continue;
+
+      const dest = path.join(libDir, soname);
+      if (!fs.existsSync(dest)) {
+        const realSrc = fs.realpathSync(resolvedPath);
+        fs.copyFileSync(realSrc, dest);
+        copied.add(soname);
+        queue.push(dest);
+      }
+    }
+  }
+
+  // Ensure OpenSSL 3 runtime libs are present for Prisma engines as well
+  for (const sslName of ["libssl.so.3", "libcrypto.so.3"]) {
+    const dest = path.join(libDir, sslName);
+    if (fs.existsSync(dest)) continue;
+    const candidates = [
+      `/usr/lib/x86_64-linux-gnu/${sslName}`,
+      `/lib/x86_64-linux-gnu/${sslName}`,
+      `/usr/lib64/${sslName}`,
+      `/usr/lib/${sslName}`,
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) {
+      fs.copyFileSync(fs.realpathSync(found), dest);
+      copied.add(sslName);
+    }
+  }
+
+  // Verify zero unresolved shared libraries for initdb & postgres
+  for (const binName of ["initdb", "postgres"]) {
+    const binPath = path.join(stageDir, "bin", binName);
+    const out = execFileSync("ldd", [binPath], { env, encoding: "utf8" });
+    const { missing } = parseLddOutput(out);
+    if (missing.length > 0) {
+      throw new Error(
+        `Unresolved shared libraries for ${binName}: ${missing.join(", ")}`,
+      );
+    }
+  }
+
+  console.log(
+    `[binaries] bundled ${copied.size} shared libraries into postgres/lib: ${[...copied].sort().join(", ")}`,
+  );
+}
+
 export async function preparePostgres() {
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
@@ -100,7 +227,7 @@ export async function preparePostgres() {
   const outArchive = path.join(ARCHIVES_DIR, "postgres-linux-x64.tar.gz");
   const cacheOut = path.join(
     CACHE_DIR,
-    `postgres-${VERSIONS.postgres}-linux-x64.tar.gz`,
+    `postgres-${VERSIONS.postgres}-linux-x64-selfcontained.tar.gz`,
   );
 
   if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
@@ -121,6 +248,7 @@ export async function preparePostgres() {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "tj-pg-"));
     try {
       await run("tar", ["-xzf", rawTarGz, "--strip-components=1", "-C", stage]);
+      bundleLinuxSharedLibs(stage);
       await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
       packed = true;
     } finally {
@@ -161,6 +289,7 @@ with zipfile.ZipFile(jar_path, "r") as z:
         tmpTxz,
       ]);
       await run("tar", ["-xJf", tmpTxz, "-C", stage]);
+      bundleLinuxSharedLibs(stage);
       await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
     } finally {
       fs.rmSync(tmpTxz, { force: true });

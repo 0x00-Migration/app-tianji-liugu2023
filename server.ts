@@ -112,10 +112,11 @@ async function bootStack(): Promise<void> {
     const databaseUrl = buildDatabaseUrl(ipcSockDir, ports.pg, secrets.pgPassword);
 
     state.phase = "running Prisma database migrations";
-    await runPrismaMigrations(runtime.tianjiDir, databaseUrl, state);
+    await runPrismaMigrations(runtime.pgDir, runtime.tianjiDir, databaseUrl, state);
 
     state.phase = "starting Tianji server on Bun runtime";
     await startTianjiServer(
+      runtime.pgDir,
       runtime.tianjiDir,
       ports,
       databaseUrl,
