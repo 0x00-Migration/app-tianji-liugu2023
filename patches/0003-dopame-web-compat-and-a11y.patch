@@ -147,13 +147,17 @@ diff --git a/src/client/api/authjs/useAuth.ts b/src/client/api/authjs/useAuth.ts
 index 11111111..22222222 100644
 --- a/src/client/api/authjs/useAuth.ts
 +++ b/src/client/api/authjs/useAuth.ts
-@@ -116,7 +116,8 @@ export function useAuth() {
+@@ -115,8 +115,11 @@ export function useAuth() {
+       redirect: false,
      });
  
-     useUserStore.setState({ info: null });
+-    useUserStore.setState({ info: null });
 -    window.location.href = '/login'; // not good, need to invest to find better way.
 +    window.history.pushState(null, '', '/login');
 +    window.dispatchEvent(new PopStateEvent('popstate'));
++    window.setTimeout(() => {
++      useUserStore.setState({ info: null });
++    }, 80);
    });
  
    return {

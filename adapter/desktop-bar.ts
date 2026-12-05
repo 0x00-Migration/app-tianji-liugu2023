@@ -455,6 +455,9 @@ return res.status === 200 ? 1 : -1;</textarea>
   });
 
   document.getElementById("tj-logout-btn").addEventListener("click", async () => {
+    drawer.classList.remove("open");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    softGo("/login");
     try {
       const csrfRes = await fetch("/api/auth/csrf", { credentials: "same-origin" });
       const csrfData = await csrfRes.json().catch(() => ({}));
@@ -468,8 +471,6 @@ return res.status === 200 ? 1 : -1;</textarea>
         body: form.toString(),
       });
     } catch {}
-    drawer.classList.remove("open");
-    toggleBtn.setAttribute("aria-expanded", "false");
     softGo("/login");
   });
 
