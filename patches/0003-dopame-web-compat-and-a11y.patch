@@ -143,3 +143,31 @@ index e26149af..1006f55f 100644
 +    </main>
    );
  }
+diff --git a/src/client/api/authjs/useAuth.ts b/src/client/api/authjs/useAuth.ts
+index 11111111..22222222 100644
+--- a/src/client/api/authjs/useAuth.ts
++++ b/src/client/api/authjs/useAuth.ts
+@@ -116,7 +116,8 @@ export function useAuth() {
+     });
+ 
+     useUserStore.setState({ info: null });
+-    window.location.href = '/login'; // not good, need to invest to find better way.
++    window.history.pushState(null, '', '/login');
++    window.dispatchEvent(new PopStateEvent('popstate'));
+   });
+ 
+   return {
+diff --git a/src/client/api/request.ts b/src/client/api/request.ts
+index 33333333..44444444 100644
+--- a/src/client/api/request.ts
++++ b/src/client/api/request.ts
+@@ -60,7 +60,8 @@ const tokenExpired = (() => {
+ 
+     timer = window.setTimeout(() => {
+       window.clearTimeout(timer);
+-      window.location.href = '/login';
++      window.history.pushState(null, '', '/login');
++      window.dispatchEvent(new PopStateEvent('popstate'));
+     }, 2000);
+   };
+ })();
