@@ -363,13 +363,31 @@ function buildBundledLibPath(pgDir: string): string {
 }
 
 function findPrismaEngine(tianjiDir: string, filename: string): string | null {
-  const candidates = [
+  const directCandidates = [
     path.join(tianjiDir, "node_modules", ".prisma", "client", filename),
     path.join(tianjiDir, "node_modules", "@prisma", "engines", filename),
     path.join(tianjiDir, "src", "server", "node_modules", ".prisma", "client", filename),
     path.join(tianjiDir, "src", "server", "node_modules", "@prisma", "engines", filename),
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  const direct = directCandidates.find((p) => fs.existsSync(p));
+  if (direct) return direct;
+
+  // Bun isolated store: node_modules/.bun/@prisma+engines@*/node_modules/@prisma/engines/<filename>
+  const bunStore = path.join(tianjiDir, "node_modules", ".bun");
+  if (fs.existsSync(bunStore)) {
+    for (const entry of fs.readdirSync(bunStore)) {
+      if (!entry.includes("prisma")) continue;
+      for (const rel of [
+        path.join("node_modules", "@prisma", "engines", filename),
+        path.join("node_modules", ".prisma", "client", filename),
+        path.join("node_modules", "prisma", filename),
+      ]) {
+        const candidate = path.join(bunStore, entry, rel);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
 }
 
 export async function runPrismaMigrations(
