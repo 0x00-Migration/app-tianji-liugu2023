@@ -131,7 +131,9 @@ function parseLddOutput(output) {
     }
     const resolved = line.match(/^(\S+)\s+=>\s+(\/\S+)\s+\(/);
     if (resolved) {
-      libs.push({ soname: resolved[1], resolvedPath: resolved[2] });
+      // Some distros (e.g. Nix-based Dopame OS) list the loader by absolute path:
+      // "/nix/store/.../ld-linux-x86-64.so.2 => ...". Use the file name as the soname.
+      libs.push({ soname: path.basename(resolved[1]), resolvedPath: resolved[2] });
     }
   }
   return { libs, missing };
